@@ -1,0 +1,65 @@
+import XCTest
+
+/// Открывает проект, подготовленный EngineTests.testZPrepareDemoProject.
+@MainActor
+final class CutUITests: XCTestCase {
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testCutPage() {
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launch()
+        let clips = app.descendants(matching: .any).matching(identifier: "clip")
+        XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(clips.count, 2)
+        XCTAssertTrue(app.staticTexts["Проверка маркера"].exists)
+        sleep(3)
+        shot("1-trim")
+
+        app.buttons["Играть"].tap()
+        XCTAssertTrue(app.buttons["Пауза"].waitForExistence(timeout: 5))
+        sleep(1)
+        app.buttons["Пауза"].tap()
+        XCTAssertTrue(app.buttons["Играть"].waitForExistence(timeout: 5))
+
+        app.buttons["Разрезать"].tap()
+        XCTAssertEqual(clips.count, 3, "разрез в позиции воспроизведения")
+        app.buttons["Отменить"].tap()
+        XCTAssertEqual(clips.count, 2)
+
+        // Перестановка долгим нажатием и перетаскиванием.
+        let before = clips.element(boundBy: 0).label
+        clips.element(boundBy: 0).press(forDuration: 1, thenDragTo: clips.element(boundBy: 1))
+        sleep(2)
+        XCTAssertNotEqual(clips.element(boundBy: 0).label, before, "порядок клипов должен измениться")
+        shot("2-moved")
+
+        app.buttons["Цвет"].tap()
+        app.sliders.element(boundBy: 1).adjust(toNormalizedSliderPosition: 0.8)
+        sleep(2)
+        shot("3-color")
+
+        app.buttons["Маркеры"].tap()
+        app.textFields.firstMatch.tap()
+        app.textFields.firstMatch.typeText("Hello")
+        sleep(1)
+        shot("4-keyboard")
+        app.buttons["Добавить"].tap()
+        XCTAssertTrue(app.staticTexts["Hello"].firstMatch.waitForExistence(timeout: 5))
+
+        app.buttons["16:9"].tap()
+        sleep(2)
+        shot("5-horizontal")
+
+        app.buttons["Экспорт"].tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 120))
+        shot("6-export")
+        XCTAssertTrue(alert.staticTexts["Видео сохранено в «Фото»."].exists)
+    }
+}

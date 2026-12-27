@@ -32,7 +32,10 @@ struct CutView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
-        .onAppear { reload() }
+        .onAppear {
+            if selection == nil { selection = store.project.clips.first?.id }
+            reload()
+        }
         .onChange(of: store.project) { _, _ in reload() }
         .onChange(of: picked) { _, items in
             if !items.isEmpty { Task { await importItems(items) } }
@@ -129,6 +132,7 @@ struct CutView: View {
                 value: Binding(get: { seconds(player.time) }, set: { player.seek(ticks($0)) }),
                 in: 0...max(seconds(store.project.duration), 0.1),
                 onEditingChanged: { player.setScrubbing($0) })
+                .accessibilityIdentifier("scrubber")
             Text(label(store.project.duration))
                 .foregroundStyle(store.project.duration > 60 * ticksPerSecond ? Color.red : Color.primary)
         }
@@ -142,6 +146,8 @@ struct CutView: View {
             HStack(spacing: 3) {
                 ForEach(store.project.clips) { clip in
                     ClipTile(clip: clip, selected: clip.id == selection)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("clip")
                         .onTapGesture {
                             selection = clip.id
                             if let index = store.project.clips.firstIndex(of: clip) {
@@ -299,22 +305,27 @@ struct CutView: View {
                 if importing { ProgressView() } else { Image(systemName: "plus.circle.fill") }
             }
             .disabled(importing)
+            .accessibilityLabel("Добавить видео")
             Spacer()
             Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!store.canUndo)
+                .accessibilityLabel("Отменить")
             Spacer()
             Button { player.togglePlay(duration: store.project.duration) } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
             }
             .disabled(store.project.clips.isEmpty)
+            .accessibilityLabel(player.isPlaying ? "Пауза" : "Играть")
             Spacer()
             Button { store.split(at: player.time) } label: { Image(systemName: "scissors") }
                 .disabled(store.project.clips.isEmpty)
+                .accessibilityLabel("Разрезать")
             Spacer()
             Button(role: .destructive) {
                 if let id = selection { store.delete(id); selection = nil }
             } label: { Image(systemName: "trash") }
                 .disabled(selected == nil)
+                .accessibilityLabel("Удалить клип")
         }
         .font(.title)
         .padding(.horizontal, 8)

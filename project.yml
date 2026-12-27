@@ -10,7 +10,8 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
-    scheme: {}
+    scheme:
+      testTargets: [KadrTests, KadrUITests]
     info:
       path: Info.plist
       properties:
@@ -24,3 +25,23 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mk.kadr
         TARGETED_DEVICE_FAMILY: "1"
+  KadrTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Kadr
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.mk.kadr.tests
+  KadrUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Kadr
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.mk.kadr.uitests
