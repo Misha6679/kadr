@@ -4,9 +4,9 @@ import SwiftUI
 struct ClipTile: View {
     let clip: Clip
     let selected: Bool
+    let width: CGFloat
+    var height: CGFloat = 56
     @State private var thumbnail: UIImage?
-
-    private var width: CGFloat { min(240, max(52, seconds(clip.duration) * 24)) }
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -19,7 +19,7 @@ struct ClipTile: View {
                 .padding(2)
                 .background(.black.opacity(0.6))
         }
-        .frame(width: width, height: 56)
+        .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.yellow : .clear, lineWidth: 3))
         .contentShape(Rectangle())

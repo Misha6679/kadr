@@ -127,6 +127,140 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
 
+    // MARK: - Этап 2
+
+    /// Проект, сохранённый первой версией, должен открываться.
+    func testOldProjectOpens() throws {
+        let json = """
+        {"schemaVersion":1,"aspect":"16:9","clips":[{"id":"6F9619FF-8B86-D011-B42D-00CF4FC964FF","fileName":"a.mov",
+        "sourceDuration":1200,"inPoint":0,"outPoint":600,"fill":false,
+        "nodes":[{"exposure":1,"contrast":1,"saturation":1,"temperature":0}],"markers":[]}]}
+        """
+        let project = try JSONDecoder().decode(Project.self, from: Data(json.utf8))
+        XCTAssertEqual(project.clips[0].nodes[0].exposure, 1)
+        XCTAssertEqual(project.clips[0].speed, 1)
+        XCTAssertEqual(project.duration, 600)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)), project)
+    }
+
+    func testTimeMathWithSpeedAndTransitions() {
+        var a = Clip(fileName: "a", sourceDuration: 1200, inPoint: 0, outPoint: 1200)
+        a.speed = 2
+        var b = Clip(fileName: "b", sourceDuration: 1200, inPoint: 100, outPoint: 1100)
+        b.transition = Transition(kind: .dissolve, duration: 300)
+        var project = Project(clips: [a, b])
+        XCTAssertEqual(project.starts, [0, 300])
+        XCTAssertEqual(project.duration, 1300)
+        XCTAssertEqual(project.locate(299)?.index, 0)
+        XCTAssertEqual(project.locate(400)?.index, 1)
+        XCTAssertEqual(project.clips[0].sourceTime(at: 100), 200)
+        project.clips[1].transition?.duration = 5000
+        XCTAssertEqual(project.transitionLength(at: 1), 300, "не больше половины соседа")
+        XCTAssertEqual(assignLanes([(0, 10), (5, 15), (10, 20)]), [0, 1, 0])
+    }
+
+    func testTransitionsRender() async throws {
+        let url = try await makeVideo(seconds: 2)
+        var bright = try await MovieFile(url: url).makeClip()
+        bright.nodes[0].saturation = 1
+        var dark = bright
+        dark.id = UUID()
+        dark.nodes[0].exposure = -2
+        for kind in TransitionKind.allCases {
+            dark.transition = Transition(kind: kind, duration: 600)
+            let project = Project(aspect: .horizontal, clips: [bright, dark])
+            XCTAssertEqual(project.duration, 1800)
+            let before = sample(try await frame(project, at: 500), 0.75, 0.75).g
+            let middle = sample(try await frame(project, at: 900), 0.75, 0.75).g
+            let after = sample(try await frame(project, at: 1300), 0.75, 0.75).g
+            XCTAssertGreaterThan(before, after + 30, "\(kind)")
+            switch kind {
+            case .dissolve, .zoom:
+                XCTAssertTrue(middle < before - 5 && middle > after + 5, "\(kind): \(before) \(middle) \(after)")
+            case .black:
+                XCTAssertLessThan(middle, 20, "середина перехода через чёрный")
+            case .slide, .wipe: break
+            }
+        }
+    }
+
+    func testKeyframesMoveClip() async throws {
+        let url = try await makeVideo(seconds: 2)
+        var clip = try await MovieFile(url: url).makeClip()
+        clip.addKeyframe(at: 0, Placement())
+        clip.addKeyframe(at: 1100, Placement(scale: 0.5, x: 0.25))
+        XCTAssertEqual(clip.placement(at: 550).scale, 0.75, accuracy: 0.001)
+        clip.setPlacement(Placement(scale: 0.4, x: 0.25), at: 1105)
+        XCTAssertEqual(clip.keyframes.count, 2, "рядом с ключом меняется он сам")
+        let project = Project(aspect: .horizontal, clips: [clip])
+        let first = sample(try await frame(project, at: 0), 0.1, 0.25)
+        XCTAssertGreaterThan(first.r, 100)
+        let last = sample(try await frame(project, at: 1140), 0.1, 0.25)
+        XCTAssertLessThan(last.r + last.g + last.b, 12, "клип уехал вправо, слева чёрное")
+    }
+
+    func testTextAppearsOnlyInItsRange() async throws {
+        let url = try await makeVideo(seconds: 2)
+        let clip = try await MovieFile(url: url).makeClip()
+        let text = TextItem(text: "██████", start: 600, duration: 400, x: 0.25, y: 0.25, size: 0.2, animation: .none)
+        let project = Project(aspect: .horizontal, clips: [clip], texts: [text])
+        let inside = sample(try await frame(project, at: 800), 0.25, 0.25)
+        XCTAssertGreaterThan(min(inside.r, inside.g, inside.b), 230, "белый текст в левом верхнем квадрате: \(inside)")
+        for time in [Int64(300), 1100] {
+            let outside = sample(try await frame(project, at: time), 0.25, 0.25)
+            XCTAssertLessThan(outside.g, 90, "вне диапазона текста нет: \(outside)")
+        }
+    }
+
+    func testEffectsRender() async throws {
+        let url = try await makeVideo(seconds: 1)
+        var clip = try await MovieFile(url: url).makeClip()
+        clip.effects = Effects(look: .mono, lookAmount: 1, blur: 0.3, sharpen: 0.3, vignette: 0.5, grain: 0.3)
+        let image = try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300)
+        let red = sample(image, 0.3, 0.3)
+        XCTAssertEqual(red.r, red.b, accuracy: 12, "чёрно-белый фильтр: \(red)")
+        XCTAssertGreaterThan(red.r, 15, "картинка не должна стать чёрной")
+        clip.effects = Effects()
+        clip.blurredBackground = true
+        let filled = sample(try await frame(Project(clips: [clip]), at: 300), 0.25, 0.05)
+        XCTAssertGreaterThan(filled.r, 20, "вместо чёрных полей размытый фон: \(filled)")
+    }
+
+    func testExportSpeedMusicAndFades() async throws {
+        let url = try await makeVideo(seconds: 2)
+        var clip = try await MovieFile(url: url).makeClip()
+        clip.speed = 0.5
+        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("song.wav")
+        try? FileManager.default.removeItem(at: wav)
+        try writeTone(to: wav, seconds: 10)
+        var song = try await MusicItem.imported(from: wav, at: 600)
+        XCTAssertEqual(song.title, "song")
+        XCTAssertEqual(song.outPoint, 6000, accuracy: 5)
+        song.volume = 1
+        song.fadeOut = 600
+        let project = Project(clips: [clip], music: [song])
+        let result = try await Exporter().render(project)
+        let length = try await AVURLAsset(url: result).load(.duration).seconds
+        XCTAssertEqual(length, 4, accuracy: 0.1, "замедление вдвое, музыка обрезана по видео")
+        let silence = try await loudness(result, 0.2, 0.6)
+        let loud = try await loudness(result, 1.5, 2.5)
+        let ending = try await loudness(result, 3.8, 3.95)
+        XCTAssertLessThan(silence, 0.01)
+        XCTAssertGreaterThan(loud, 0.1)
+        XCTAssertLessThan(ending, loud * 0.4, "затухание")
+    }
+
+    func testCaptionGrouping() {
+        let words: [Captioner.Word] = [
+            ("Привет,", 0, 0.4), ("это", 0.4, 0.2), ("новый", 0.6, 0.3), ("ролик.", 0.9, 0.4),
+            ("Поехали", 1.4, 0.5), ("дальше", 3, 0.5)
+        ]
+        let lines = Captioner.group(words, limit: ticks(3.3))
+        XCTAssertEqual(lines.map(\.text), ["Привет, это новый ролик.", "Поехали", "дальше"])
+        for (a, b) in zip(lines, lines.dropFirst()) { XCTAssertLessThanOrEqual(a.end, b.start) }
+        XCTAssertEqual(lines.last?.end, ticks(3.3), "не дальше конца видео")
+    }
+
     /// Последним: готовит проект, который откроет UI-тест.
     func testZPrepareDemoProject() async throws {
         let vertical = try await addTone(to: try await makeVideo(
@@ -134,7 +268,11 @@ final class EngineTests: XCTestCase {
         let horizontal = try await makeVideo(seconds: 5)
         var first = try await MovieFile(url: vertical).makeClip()
         first.markers = [Marker(time: 0, text: "Проверка маркера")]
-        let project = Project(clips: [first, try await MovieFile(url: horizontal).makeClip()])
+        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("Demo song.wav")
+        try? FileManager.default.removeItem(at: wav)
+        try writeTone(to: wav, seconds: 6)
+        let project = Project(clips: [first, try await MovieFile(url: horizontal).makeClip()],
+                              music: [try await MusicItem.imported(from: wav, at: 600)])
         try JSONEncoder().encode(project).write(to: ProjectStore.documents.appendingPathComponent("project.json"))
     }
 
@@ -147,6 +285,28 @@ final class EngineTests: XCTestCase {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         return try await generator.image(at: cmTime(time)).image
+    }
+
+    /// Средняя громкость (RMS) куска файла.
+    private func loudness(_ url: URL, _ from: Double, _ to: Double) async throws -> Double {
+        let asset = AVURLAsset(url: url)
+        let track = try await asset.loadTracks(withMediaType: .audio)[0]
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = CMTimeRange(start: cmTime(ticks(from)), end: cmTime(ticks(to)))
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false
+        ])
+        reader.add(output)
+        reader.startReading()
+        var sum = 0.0, count = 0.0
+        while let buffer = output.copyNextSampleBuffer(), let block = CMSampleBufferGetDataBuffer(buffer) {
+            var data = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: data.count * 2, destination: &data)
+            for value in data { sum += pow(Double(value) / 32768, 2) }
+            count += Double(data.count)
+        }
+        return count > 0 ? (sum / count).squareRoot() : 0
     }
 
     /// Цвет точки, координаты 0...1 от левого верхнего угла.

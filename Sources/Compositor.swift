@@ -1,25 +1,41 @@
 import AVFoundation
 import CoreImage
 
-final class ClipInstruction: NSObject, AVVideoCompositionInstructionProtocol {
+/// Клип, подготовленный для отрисовки.
+struct ClipLayer {
+    let trackID: CMPersistentTrackID
+    let transform: CGAffineTransform
+    let clip: Clip
+    let start: Int64
+}
+
+struct TextLayer {
+    let item: TextItem
+    let image: CIImage
+}
+
+/// Участок таймлайна: один клип или переход между двумя, плюс надписи поверх.
+final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
     let enablePostProcessing = false
-    let containsTweening = false
+    let containsTweening = true
     let requiredSourceTrackIDs: [NSValue]?
     let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
 
-    let trackID: CMPersistentTrackID
-    let transform: CGAffineTransform
-    let fill: Bool
-    let nodes: [ColorNode]
+    let start: Int64
+    let end: Int64
+    let layer: ClipLayer
+    let next: ClipLayer?
+    let texts: [TextLayer]
 
-    init(timeRange: CMTimeRange, trackID: CMPersistentTrackID, transform: CGAffineTransform, fill: Bool, nodes: [ColorNode]) {
-        self.timeRange = timeRange
-        self.trackID = trackID
-        self.transform = transform
-        self.fill = fill
-        self.nodes = nodes
-        self.requiredSourceTrackIDs = [NSNumber(value: trackID)]
+    init(start: Int64, end: Int64, layer: ClipLayer, next: ClipLayer?, texts: [TextLayer]) {
+        self.start = start
+        self.end = end
+        self.layer = layer
+        self.next = next
+        self.texts = texts.filter { $0.item.start < end && $0.item.end > start }
+        timeRange = CMTimeRange(start: cmTime(start), end: cmTime(end))
+        requiredSourceTrackIDs = [layer.trackID, next?.trackID].compactMap { $0 }.map { NSNumber(value: $0) }
     }
 }
 
@@ -40,22 +56,58 @@ final class Compositor: NSObject, AVVideoCompositing {
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
-        guard let instruction = request.videoCompositionInstruction as? ClipInstruction,
+        guard let instruction = request.videoCompositionInstruction as? RenderInstruction,
               let output = request.renderContext.newPixelBuffer() else {
             request.finish(with: EditorError.export("нет буфера кадра"))
             return
         }
         let canvas = CGRect(origin: .zero, size: request.renderContext.size)
-        var result = CIImage(color: .black).cropped(to: canvas)
+        let time = ticks(request.compositionTime.seconds)
 
-        if let source = request.sourceFrame(byTrackID: instruction.trackID) {
-            var image = orient(CIImage(cvPixelBuffer: source), with: instruction.transform)
-            for node in instruction.nodes { image = grade(image, node) }
-            result = place(image, in: canvas, fill: instruction.fill).composited(over: result)
+        var image = render(instruction.layer, at: time, request, canvas)
+        if let next = instruction.next {
+            let progress = Double(time - instruction.start) / Double(max(1, instruction.end - instruction.start))
+            image = transition(next.clip.transition?.kind ?? .dissolve, from: image,
+                               to: render(next, at: time, request, canvas), clamp(progress, 0, 1), canvas)
+        }
+        for text in instruction.texts where time >= text.item.start && time < text.item.end {
+            image = draw(text, at: time, canvas).composited(over: image)
         }
 
-        context.render(result, to: output, bounds: canvas, colorSpace: outputSpace)
+        context.render(image.cropped(to: canvas), to: output, bounds: canvas, colorSpace: outputSpace)
         request.finish(withComposedVideoFrame: output)
+    }
+
+    // MARK: - Клип
+
+    private func render(_ layer: ClipLayer, at time: Int64, _ request: AVAsynchronousVideoCompositionRequest,
+                        _ canvas: CGRect) -> CIImage {
+        let black = CIImage(color: .black).cropped(to: canvas)
+        guard let buffer = request.sourceFrame(byTrackID: layer.trackID) else { return black }
+        let clip = layer.clip
+        var image = orient(CIImage(cvPixelBuffer: buffer), with: layer.transform)
+        for node in clip.nodes { image = grade(image, node) }
+        image = apply(clip.effects, to: image, time: time)
+
+        var background = black
+        if clip.blurredBackground {
+            let cover = place(image, in: canvas, fill: true)
+            background = grade(blur(cover, sigma: canvas.width * 0.04), ColorNode(exposure: -0.8)).composited(over: black)
+        }
+        let placement = clip.placement(at: clip.sourceTime(at: time - layer.start))
+        var placed = place(image, in: canvas, fill: clip.fill && !clip.blurredBackground)
+        if placement != Placement() {
+            let scale = CGFloat(placement.scale)
+            let angle = CGFloat(-placement.rotation * Double.pi / 180)
+            let centerX = canvas.midX + CGFloat(placement.x) * canvas.width
+            let centerY = canvas.midY - CGFloat(placement.y) * canvas.height
+            let move = CGAffineTransform(translationX: -canvas.midX, y: -canvas.midY)
+                .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                .concatenating(CGAffineTransform(rotationAngle: angle))
+                .concatenating(CGAffineTransform(translationX: centerX, y: centerY))
+            placed = fade(placed.transformed(by: move), placement.opacity)
+        }
+        return placed.composited(over: background).cropped(to: canvas)
     }
 
     /// preferredTransform задан в координатах с началом сверху слева, Core Image — снизу слева.
@@ -68,16 +120,17 @@ final class Compositor: NSObject, AVVideoCompositing {
         return turned.transformed(by: CGAffineTransform(translationX: -turned.extent.minX, y: -turned.extent.minY))
     }
 
+    /// Вписать или заполнить. Края за кадром не обрезаются: они нужны при сдвиге и повороте.
     private func place(_ image: CIImage, in canvas: CGRect, fill: Bool) -> CIImage {
         let sx = canvas.width / image.extent.width
         let sy = canvas.height / image.extent.height
         let scale = fill ? max(sx, sy) : min(sx, sy)
         let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        return scaled
-            .transformed(by: CGAffineTransform(translationX: canvas.midX - scaled.extent.midX,
-                                               y: canvas.midY - scaled.extent.midY))
-            .cropped(to: canvas)
+        return scaled.transformed(by: CGAffineTransform(translationX: canvas.midX - scaled.extent.midX,
+                                                        y: canvas.midY - scaled.extent.midY))
     }
+
+    // MARK: - Цвет и эффекты
 
     private func grade(_ input: CIImage, _ node: ColorNode) -> CIImage {
         if node.isNeutral { return input }
@@ -94,5 +147,101 @@ final class Compositor: NSObject, AVVideoCompositing {
                 kCIInputSaturationKey: node.saturation
             ])
             .applyingFilter("CISRGBToneCurveToLinear")
+    }
+
+    private func apply(_ effects: Effects, to input: CIImage, time: Int64) -> CIImage {
+        if effects == Effects() { return input }
+        let extent = input.extent
+        var image = grade(input, ColorNode().mixed(with: effects.look.node, effects.lookAmount))
+        if effects.blur > 0 { image = blur(image, sigma: effects.blur * extent.width * 0.03) }
+        if effects.sharpen > 0 {
+            image = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: effects.sharpen * 2])
+        }
+        if effects.vignette > 0 {
+            image = image.applyingFilter("CIVignette", parameters: [
+                kCIInputIntensityKey: effects.vignette * 2, kCIInputRadiusKey: 2
+            ])
+        }
+        if effects.grain > 0, let noise = CIFilter(name: "CIRandomGenerator")?.outputImage {
+            // Сдвиг шума по времени, чтобы зерно «жило».
+            let step = CGFloat((time / 20) % 97)
+            let gray = CIVector(x: 0, y: 1, z: 0, w: 0)
+            let grain = noise
+                .transformed(by: CGAffineTransform(translationX: -step * 41, y: -step * 67))
+                .cropped(to: extent)
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": gray, "inputGVector": gray, "inputBVector": gray,
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: effects.grain * 0.4)
+                ])
+            image = grain.applyingFilter("CISoftLightBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+        }
+        return image.cropped(to: extent)
+    }
+
+    private func blur(_ image: CIImage, sigma: Double) -> CIImage {
+        image.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: image.extent)
+    }
+
+    private func fade(_ image: CIImage, _ opacity: Double) -> CIImage {
+        if opacity >= 1 { return image }
+        return image.applyingFilter("CIColorMatrix", parameters: [
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: max(0, opacity))
+        ])
+    }
+
+    // MARK: - Переходы
+
+    private func transition(_ kind: TransitionKind, from: CIImage, to: CIImage, _ progress: Double,
+                            _ canvas: CGRect) -> CIImage {
+        let black = CIImage(color: .black).cropped(to: canvas)
+        let eased = smooth(progress)
+        switch kind {
+        case .dissolve:
+            return fade(to, progress).composited(over: from)
+        case .black:
+            return progress < 0.5
+                ? fade(from, 1 - progress * 2).composited(over: black)
+                : fade(to, progress * 2 - 1).composited(over: black)
+        case .slide:
+            return to.transformed(by: CGAffineTransform(translationX: (1 - eased) * canvas.width, y: 0))
+                .composited(over: from.transformed(by: CGAffineTransform(translationX: -eased * canvas.width, y: 0)))
+                .composited(over: black)
+        case .wipe:
+            let part = CGRect(x: 0, y: 0, width: eased * canvas.width, height: canvas.height)
+            return to.cropped(to: part).composited(over: from)
+        case .zoom:
+            let scale = 1 + eased * 0.6
+            let zoomed = from.transformed(by: CGAffineTransform(translationX: -canvas.midX, y: -canvas.midY)
+                .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                .concatenating(CGAffineTransform(translationX: canvas.midX, y: canvas.midY)))
+            return fade(zoomed, 1 - eased).composited(over: to)
+        }
+    }
+
+    // MARK: - Текст
+
+    private func draw(_ layer: TextLayer, at time: Int64, _ canvas: CGRect) -> CIImage {
+        let item = layer.item
+        // Появление и исчезновение по 0,25 с, у коротких надписей быстрее.
+        let ramp = Double(max(1, min(ticksPerSecond / 4, item.duration / 3)))
+        let appear = smooth(Double(time - item.start) / ramp)
+        let leave = smooth(Double(item.end - time) / ramp)
+        let visible = min(appear, leave)
+
+        var scale = 1.0, lift = 0.0, opacity = 1.0
+        switch item.animation {
+        case .none: break
+        case .fade: opacity = visible
+        case .pop: scale = 0.6 + 0.4 * appear; opacity = visible
+        case .rise: lift = (1 - appear) * Double(canvas.height) * 0.04; opacity = visible
+        }
+        let size = layer.image.extent.size
+        let centerX = (CGFloat(item.x) * canvas.width).rounded()
+        let centerY = (CGFloat(1 - item.y) * canvas.height - CGFloat(lift)).rounded()
+        let move = CGAffineTransform(translationX: -size.width / 2, y: -size.height / 2)
+            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+            .concatenating(CGAffineTransform(translationX: centerX, y: centerY))
+        return fade(layer.image.transformed(by: move), opacity)
     }
 }

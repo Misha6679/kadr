@@ -1,5 +1,5 @@
-import CoreMedia
 import CoreGraphics
+import CoreMedia
 import Foundation
 
 /// Все времена в проекте хранятся целыми тиками (600 в секунду), без накопления ошибок Double.
@@ -11,6 +11,10 @@ func ticks(_ seconds: Double) -> Int64 {
     return Int64((seconds * Double(ticksPerSecond)).rounded())
 }
 func cmTime(_ ticks: Int64) -> CMTime { CMTime(value: ticks, timescale: CMTimeScale(ticksPerSecond)) }
+
+func clamp<T: Comparable>(_ value: T, _ low: T, _ high: T) -> T { max(low, min(value, high)) }
+func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
+func smooth(_ t: Double) -> Double { let x = clamp(t, 0, 1); return x * x * (3 - 2 * x) }
 
 enum Aspect: String, Codable, CaseIterable, Identifiable {
     case vertical = "9:16"
@@ -30,6 +34,11 @@ struct ColorNode: Codable, Equatable {
     var temperature: Double = 0   // -1 холоднее ... 1 теплее
 
     var isNeutral: Bool { self == ColorNode() }
+
+    func mixed(with other: ColorNode, _ t: Double) -> ColorNode {
+        ColorNode(exposure: mix(exposure, other.exposure, t), contrast: mix(contrast, other.contrast, t),
+                  saturation: mix(saturation, other.saturation, t), temperature: mix(temperature, other.temperature, t))
+    }
 }
 
 /// Маркер привязан ко времени исходного файла, поэтому переживает обрезку и перестановку.
@@ -38,6 +47,87 @@ struct Marker: Codable, Equatable, Identifiable {
     var time: Int64
     var text: String
 }
+
+// MARK: - Движение
+
+struct Placement: Codable, Equatable {
+    var scale: Double = 1
+    var x: Double = 0          // сдвиг в долях ширины кадра
+    var y: Double = 0          // сдвиг в долях высоты кадра, вниз положительный
+    var rotation: Double = 0   // градусы
+    var opacity: Double = 1
+
+    func mixed(with other: Placement, _ t: Double) -> Placement {
+        Placement(scale: mix(scale, other.scale, t), x: mix(x, other.x, t), y: mix(y, other.y, t),
+                  rotation: mix(rotation, other.rotation, t), opacity: mix(opacity, other.opacity, t))
+    }
+}
+
+struct Keyframe: Codable, Equatable {
+    var time: Int64            // время исходного файла
+    var placement: Placement
+}
+
+// MARK: - Переходы и эффекты
+
+enum TransitionKind: String, Codable, CaseIterable, Identifiable {
+    case dissolve, black, slide, wipe, zoom
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .dissolve: return "Растворение"
+        case .black: return "Через чёрный"
+        case .slide: return "Сдвиг"
+        case .wipe: return "Шторка"
+        case .zoom: return "Наезд"
+        }
+    }
+}
+
+struct Transition: Codable, Equatable {
+    var kind = TransitionKind.dissolve
+    var duration: Int64 = ticksPerSecond / 2
+}
+
+enum Look: String, Codable, CaseIterable, Identifiable {
+    case none, vivid, warm, cool, faded, mono, noir
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .none: return "Без фильтра"
+        case .vivid: return "Сочный"
+        case .warm: return "Тёплый"
+        case .cool: return "Холодный"
+        case .faded: return "Выцветший"
+        case .mono: return "Чёрно-белый"
+        case .noir: return "Нуар"
+        }
+    }
+    var node: ColorNode {
+        switch self {
+        case .none: return ColorNode()
+        case .vivid: return ColorNode(contrast: 1.1, saturation: 1.4)
+        case .warm: return ColorNode(saturation: 1.1, temperature: 0.45)
+        case .cool: return ColorNode(saturation: 0.95, temperature: -0.45)
+        case .faded: return ColorNode(exposure: 0.15, contrast: 0.78, saturation: 0.75)
+        case .mono: return ColorNode(saturation: 0)
+        case .noir: return ColorNode(exposure: -0.2, contrast: 1.35, saturation: 0)
+        }
+    }
+}
+
+struct Effects: Codable, Equatable {
+    var look = Look.none
+    var lookAmount: Double = 1
+    var blur: Double = 0
+    var sharpen: Double = 0
+    var vignette: Double = 0
+    var grain: Double = 0
+}
+
+// MARK: - Клип
 
 struct Clip: Codable, Equatable, Identifiable {
     var id = UUID()
@@ -48,28 +138,231 @@ struct Clip: Codable, Equatable, Identifiable {
     var fill = true               // true: заполнить кадр с обрезкой, false: вписать целиком
     var nodes: [ColorNode] = [ColorNode()]
     var markers: [Marker] = []
+    // Этап 2
+    var blurredBackground = false // размытая копия вместо чёрных полей
+    var speed: Double = 1
+    var volume: Double = 1
+    var placement = Placement()
+    var keyframes: [Keyframe] = []   // если не пусто, заменяют placement
+    var transition: Transition?      // переход от предыдущего клипа к этому
+    var effects = Effects()
+
+    /// Длина на таймлайне с учётом скорости.
+    var duration: Int64 { max(1, Int64((Double(outPoint - inPoint) / speed).rounded())) }
+    var url: URL { ProjectStore.mediaDirectory.appendingPathComponent(fileName) }
+
+    /// Время исходника для смещения от начала клипа на таймлайне.
+    func sourceTime(at offset: Int64) -> Int64 { inPoint + Int64((Double(offset) * speed).rounded()) }
+
+    func placement(at source: Int64) -> Placement {
+        guard let first = keyframes.first, let last = keyframes.last else { return placement }
+        if source <= first.time { return first.placement }
+        if source >= last.time { return last.placement }
+        let next = keyframes.firstIndex { $0.time > source } ?? keyframes.count - 1
+        let a = keyframes[next - 1], b = keyframes[next]
+        return a.placement.mixed(with: b.placement, smooth(Double(source - a.time) / Double(b.time - a.time)))
+    }
+
+    /// Ключ рядом с указанным временем (в пределах кадра).
+    func keyframeIndex(near source: Int64) -> Int? {
+        let tolerance = Int64(Double(ticksPerSecond / 30) * max(1, speed))
+        return keyframes.firstIndex { abs($0.time - source) <= tolerance }
+    }
+
+    /// Без ключей меняет общее положение, с ключами — ключ в этой точке (создаёт, если его нет).
+    mutating func setPlacement(_ value: Placement, at source: Int64) {
+        if keyframes.isEmpty {
+            placement = value
+        } else if let index = keyframeIndex(near: source) {
+            keyframes[index].placement = value
+        } else {
+            addKeyframe(at: source, value)
+        }
+    }
+
+    mutating func addKeyframe(at source: Int64, _ value: Placement) {
+        keyframes.append(Keyframe(time: source, placement: value))
+        keyframes.sort { $0.time < $1.time }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, fileName, sourceDuration, inPoint, outPoint, fill, nodes, markers
+        case blurredBackground, speed, volume, placement, keyframes, transition, effects
+    }
+}
+
+/// Проекты прошлых версий не содержат новых полей, для них берутся значения по умолчанию.
+extension Clip {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(fileName: try c.decode(String.self, forKey: .fileName),
+                  sourceDuration: try c.decode(Int64.self, forKey: .sourceDuration),
+                  inPoint: try c.decode(Int64.self, forKey: .inPoint),
+                  outPoint: try c.decode(Int64.self, forKey: .outPoint))
+        id = try c.decode(UUID.self, forKey: .id)
+        fill = try c.decodeIfPresent(Bool.self, forKey: .fill) ?? fill
+        nodes = try c.decodeIfPresent([ColorNode].self, forKey: .nodes) ?? nodes
+        markers = try c.decodeIfPresent([Marker].self, forKey: .markers) ?? markers
+        blurredBackground = try c.decodeIfPresent(Bool.self, forKey: .blurredBackground) ?? blurredBackground
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? speed
+        volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? volume
+        placement = try c.decodeIfPresent(Placement.self, forKey: .placement) ?? placement
+        keyframes = try c.decodeIfPresent([Keyframe].self, forKey: .keyframes) ?? keyframes
+        transition = try c.decodeIfPresent(Transition.self, forKey: .transition)
+        effects = try c.decodeIfPresent(Effects.self, forKey: .effects) ?? effects
+    }
+}
+
+// MARK: - Текст и музыка
+
+enum TextFont: String, Codable, CaseIterable, Identifiable {
+    case plain, rounded, serif, mono
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .plain: return "Обычный"
+        case .rounded: return "Круглый"
+        case .serif: return "С засечками"
+        case .mono: return "Моно"
+        }
+    }
+}
+
+enum TextColor: String, Codable, CaseIterable, Identifiable {
+    case white, black, yellow, red, green, blue
+    var id: String { rawValue }
+    var rgb: (Double, Double, Double) {
+        switch self {
+        case .white: return (1, 1, 1)
+        case .black: return (0, 0, 0)
+        case .yellow: return (1, 0.85, 0.1)
+        case .red: return (0.95, 0.25, 0.2)
+        case .green: return (0.3, 0.85, 0.4)
+        case .blue: return (0.25, 0.55, 1)
+        }
+    }
+}
+
+enum TextAnimation: String, Codable, CaseIterable, Identifiable {
+    case none, fade, pop, rise
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .none: return "Нет"
+        case .fade: return "Плавно"
+        case .pop: return "Рывок"
+        case .rise: return "Снизу"
+        }
+    }
+}
+
+struct TextItem: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var text: String
+    var start: Int64
+    var duration: Int64
+    var x: Double = 0.5            // центр в долях кадра, от левого верхнего угла
+    var y: Double = 0.5
+    var size: Double = 0.075       // доля меньшей стороны кадра
+    var font = TextFont.plain
+    var color = TextColor.white
+    var boxed = false
+    var animation = TextAnimation.fade
+    var isSubtitle = false
+
+    var end: Int64 { start + duration }
+}
+
+struct MusicItem: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var fileName: String
+    var title: String
+    var sourceDuration: Int64
+    var start: Int64
+    var inPoint: Int64 = 0
+    var outPoint: Int64
+    var volume: Double = 0.7
+    var fadeIn: Int64 = 0
+    var fadeOut: Int64 = ticksPerSecond
 
     var duration: Int64 { outPoint - inPoint }
+    var end: Int64 { start + duration }
     var url: URL { ProjectStore.mediaDirectory.appendingPathComponent(fileName) }
 }
 
+// MARK: - Проект
+
 struct Project: Codable, Equatable {
-    var schemaVersion = 1
+    var schemaVersion = 2
     var aspect = Aspect.vertical
     var clips: [Clip] = []
+    var texts: [TextItem] = []
+    var music: [MusicItem] = []
+    var frameRate = 30
 
-    var duration: Int64 { clips.reduce(0) { $0 + $1.duration } }
-
-    func start(of index: Int) -> Int64 { clips.prefix(index).reduce(0) { $0 + $1.duration } }
-
-    /// Клип под позицией таймлайна и смещение внутри него.
-    func locate(_ time: Int64) -> (index: Int, offset: Int64)? {
-        var cursor: Int64 = 0
-        for (index, clip) in clips.enumerated() {
-            if time < cursor + clip.duration { return (index, max(0, time - cursor)) }
-            cursor += clip.duration
-        }
-        guard let last = clips.indices.last else { return nil }
-        return (last, clips[last].duration)
+    /// Длина перехода перед клипом: не больше половины каждого из соседей.
+    func transitionLength(at index: Int) -> Int64 {
+        guard index > 0, index < clips.count, let transition = clips[index].transition else { return 0 }
+        return max(0, min(transition.duration, clips[index].duration / 2, clips[index - 1].duration / 2))
     }
+
+    /// Начала клипов. Во время перехода соседние клипы перекрываются.
+    var starts: [Int64] {
+        var result: [Int64] = []
+        var cursor: Int64 = 0
+        for index in clips.indices {
+            cursor -= transitionLength(at: index)
+            result.append(cursor)
+            cursor += clips[index].duration
+        }
+        return result
+    }
+
+    var duration: Int64 {
+        guard let last = clips.last, let start = starts.last else { return 0 }
+        return start + last.duration
+    }
+
+    func start(of index: Int) -> Int64 {
+        let all = starts
+        return all.indices.contains(index) ? all[index] : 0
+    }
+
+    /// Клип под позицией таймлайна и смещение внутри него. В переходе — новый клип.
+    func locate(_ time: Int64) -> (index: Int, offset: Int64)? {
+        guard !clips.isEmpty else { return nil }
+        let all = starts
+        let index = all.lastIndex { $0 <= time } ?? 0
+        return (index, clamp(time - all[index], 0, clips[index].duration))
+    }
+
+    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, texts, music, frameRate }
+}
+
+extension Project {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        aspect = try c.decode(Aspect.self, forKey: .aspect)
+        clips = try c.decode([Clip].self, forKey: .clips)
+        texts = try c.decodeIfPresent([TextItem].self, forKey: .texts) ?? []
+        music = try c.decodeIfPresent([MusicItem].self, forKey: .music) ?? []
+        frameRate = try c.decodeIfPresent(Int.self, forKey: .frameRate) ?? 30
+    }
+}
+
+/// Раскладка перекрывающихся элементов по дорожкам: номер дорожки для каждого.
+func assignLanes(_ ranges: [(start: Int64, end: Int64)]) -> [Int] {
+    var ends: [Int64] = []
+    var result = [Int](repeating: 0, count: ranges.count)
+    for index in ranges.indices.sorted(by: { ranges[$0].start < ranges[$1].start }) {
+        if let lane = ends.firstIndex(where: { $0 <= ranges[index].start }) {
+            ends[lane] = ranges[index].end
+            result[index] = lane
+        } else {
+            result[index] = ends.count
+            ends.append(ranges[index].end)
+        }
+    }
+    return result
 }

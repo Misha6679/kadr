@@ -11,8 +11,7 @@ private enum Panel: String, CaseIterable, Identifiable {
 
 struct CutView: View {
     @EnvironmentObject private var store: ProjectStore
-    @StateObject private var player = PlayerModel()
-    @StateObject private var exporter = Exporter()
+    @EnvironmentObject private var player: PlayerModel
     @State private var picked: [PhotosPickerItem] = []
     @State private var selection: Clip.ID?
     @State private var panel = Panel.trim
@@ -34,24 +33,10 @@ struct CutView: View {
         .padding(.bottom, 8)
         .onAppear {
             if selection == nil { selection = store.project.clips.first?.id }
-            reload()
         }
-        .onChange(of: store.project) { _, _ in reload() }
         .onChange(of: picked) { _, items in
             if !items.isEmpty { Task { await importItems(items) } }
         }
-        .alert("Kadr", isPresented: Binding(
-            get: { store.errorMessage != nil || exporter.message != nil },
-            set: { if !$0 { store.errorMessage = nil; exporter.message = nil } })
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(store.errorMessage ?? exporter.message ?? "")
-        }
-    }
-
-    private func reload() {
-        player.load(store.project) { store.errorMessage = $0 }
     }
 
     private func importItems(_ items: [PhotosPickerItem]) async {
@@ -80,17 +65,7 @@ struct CutView: View {
             .pickerStyle(.segmented)
             .frame(width: 130)
             Spacer()
-            if let progress = exporter.progress {
-                ProgressView(value: progress).frame(width: 90)
-            } else {
-                Button("Экспорт") {
-                    player.player.pause()
-                    let project = store.project
-                    Task { await exporter.export(project) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(store.project.clips.isEmpty)
-            }
+            ExportButton()
         }
     }
 
@@ -121,19 +96,19 @@ struct CutView: View {
     private var activeMarkers: [Marker] {
         guard let (index, offset) = store.project.locate(player.time) else { return [] }
         let clip = store.project.clips[index]
-        let source = clip.inPoint + offset
+        let source = clip.sourceTime(at: offset)
         return clip.markers.filter { source >= $0.time && source < $0.time + 2 * ticksPerSecond }
     }
 
     private var scrubber: some View {
         HStack {
-            Text(label(player.time))
+            Text(timeLabel(player.time))
             Slider(
                 value: Binding(get: { seconds(player.time) }, set: { player.seek(ticks($0)) }),
                 in: 0...max(seconds(store.project.duration), 0.1),
                 onEditingChanged: { player.setScrubbing($0) })
                 .accessibilityIdentifier("scrubber")
-            Text(label(store.project.duration))
+            Text(timeLabel(store.project.duration))
                 .foregroundStyle(store.project.duration > 60 * ticksPerSecond ? Color.red : Color.primary)
         }
         .font(.caption.monospacedDigit())
@@ -145,7 +120,8 @@ struct CutView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 3) {
                 ForEach(store.project.clips) { clip in
-                    ClipTile(clip: clip, selected: clip.id == selection)
+                    ClipTile(clip: clip, selected: clip.id == selection,
+                             width: min(240, max(52, seconds(clip.duration) * 24)))
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("clip")
                         .onTapGesture {
@@ -232,7 +208,7 @@ struct CutView: View {
                         player.seek(isStart ? start : start + length - ticksPerSecond / 30)
                     }
                 })
-            Text(label(value)).monospacedDigit().frame(width: 52, alignment: .trailing)
+            Text(timeLabel(value)).monospacedDigit().frame(width: 52, alignment: .trailing)
         }
     }
 
@@ -273,7 +249,7 @@ struct CutView: View {
             }
             ForEach(clip.markers.sorted { $0.time < $1.time }) { marker in
                 HStack {
-                    Text(label(marker.time)).monospacedDigit().foregroundStyle(.secondary)
+                    Text(timeLabel(marker.time)).monospacedDigit().foregroundStyle(.secondary)
                     Text(marker.text)
                     Spacer()
                     Button(role: .destructive) {
@@ -289,7 +265,7 @@ struct CutView: View {
     private func addMarker() {
         guard let (index, offset) = store.project.locate(player.time) else { return }
         let clip = store.project.clips[index]
-        let marker = Marker(time: clip.inPoint + offset, text: newMarker)
+        let marker = Marker(time: clip.sourceTime(at: offset), text: newMarker)
         store.checkpoint()
         store.update(clip.id) { $0.markers.append(marker) }
         selection = clip.id
@@ -330,9 +306,9 @@ struct CutView: View {
         .font(.title)
         .padding(.horizontal, 8)
     }
+}
 
-    private func label(_ time: Int64) -> String {
-        let total = seconds(time)
-        return String(format: "%d:%04.1f", Int(total) / 60, total.truncatingRemainder(dividingBy: 60))
-    }
+func timeLabel(_ time: Int64) -> String {
+    let total = seconds(time)
+    return String(format: "%d:%04.1f", Int(total) / 60, total.truncatingRemainder(dividingBy: 60))
 }

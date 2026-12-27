@@ -27,7 +27,15 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    /// Пересобрать предпросмотр. Если менялся только цвет или кадрирование, дорожки не трогаем.
+    /// Всё, что меняет сами дорожки. Остальное (цвет, текст, громкость) обновляется на лету.
+    private func structureKey(_ project: Project) -> String {
+        let starts = project.starts
+        let clips = project.clips.enumerated().map { "\($1.fileName):\($1.inPoint):\($1.outPoint):\($1.speed):\(starts[$0])" }
+        let music = project.music.map { "\($0.fileName):\($0.inPoint):\($0.outPoint):\($0.start)" }
+        return (clips + music).joined(separator: "|")
+    }
+
+    /// Пересобрать предпросмотр. Если дорожки не менялись, воспроизведение не прерывается.
     func load(_ project: Project, onError: @escaping (String) -> Void) {
         rebuild?.cancel()
         rebuild = Task {
@@ -42,12 +50,15 @@ final class PlayerModel: ObservableObject {
             do {
                 let timeline = try await Timeline.build(project)
                 if Task.isCancelled { return }
-                let key = project.clips.map { "\($0.fileName):\($0.inPoint):\($0.outPoint)" }.joined(separator: "|")
+                let key = structureKey(project)
                 if key == structure, let item = player.currentItem {
                     item.videoComposition = timeline.videoComposition
+                    item.audioMix = timeline.audioMix
                 } else {
                     let item = AVPlayerItem(asset: timeline.composition)
                     item.videoComposition = timeline.videoComposition
+                    item.audioMix = timeline.audioMix
+                    item.audioTimePitchAlgorithm = .spectral
                     player.replaceCurrentItem(with: item)
                     structure = key
                     seek(min(time, project.duration))

@@ -21,6 +21,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSPhotoLibraryAddUsageDescription: "Нужно, чтобы сохранить готовое видео в Фото."
+        NSSpeechRecognitionUsageDescription: "Нужно, чтобы сделать субтитры из речи в видео."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mk.kadr

@@ -39,7 +39,7 @@ final class ProjectStore: ObservableObject {
         // Пока есть копия непрочитанного проекта, медиафайлы могут быть нужны ей.
         let documents = (try? FileManager.default.contentsOfDirectory(atPath: Self.documents.path)) ?? []
         if documents.contains(where: { $0.hasPrefix("project-broken-") }) { return }
-        let used = Set(project.clips.map(\.fileName))
+        let used = Set(project.clips.map(\.fileName) + project.music.map(\.fileName))
         let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.mediaDirectory.path)) ?? []
         for file in files where !used.contains(file) {
             try? FileManager.default.removeItem(at: Self.mediaDirectory.appendingPathComponent(file))
@@ -82,6 +82,25 @@ final class ProjectStore: ObservableObject {
         save()
     }
 
+    /// Любое изменение проекта. checkpoint: false — для шагов слайдера и перетаскивания.
+    func edit(checkpoint needsCheckpoint: Bool = true, _ change: (inout Project) -> Void) {
+        if needsCheckpoint { checkpoint() }
+        change(&project)
+        save()
+    }
+
+    func updateText(_ id: TextItem.ID, _ change: (inout TextItem) -> Void) {
+        guard let index = project.texts.firstIndex(where: { $0.id == id }) else { return }
+        change(&project.texts[index])
+        save()
+    }
+
+    func updateMusic(_ id: MusicItem.ID, _ change: (inout MusicItem) -> Void) {
+        guard let index = project.music.firstIndex(where: { $0.id == id }) else { return }
+        change(&project.music[index])
+        save()
+    }
+
     /// Изменить клип без записи в историю (историю пишет checkpoint).
     func update(_ id: Clip.ID, _ change: (inout Clip) -> Void) {
         guard let index = project.clips.firstIndex(where: { $0.id == id }) else { return }
@@ -108,15 +127,16 @@ final class ProjectStore: ObservableObject {
     func split(at time: Int64) {
         guard let (index, offset) = project.locate(time) else { return }
         let clip = project.clips[index]
-        guard offset >= Self.minClip, clip.duration - offset >= Self.minClip else { return }
+        let cut = clip.sourceTime(at: offset)
+        guard cut - clip.inPoint >= Self.minClip, clip.outPoint - cut >= Self.minClip else { return }
         checkpoint()
-        let cut = clip.inPoint + offset
         var left = clip
         left.outPoint = cut
         left.markers = clip.markers.filter { $0.time < cut }
         var right = clip
         right.id = UUID()
         right.inPoint = cut
+        right.transition = nil
         right.markers = clip.markers.filter { $0.time >= cut }
         project.clips.replaceSubrange(index...index, with: [left, right])
         save()

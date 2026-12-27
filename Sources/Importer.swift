@@ -23,8 +23,9 @@ struct MovieFile: Transferable {
             throw EditorError.noVideo
         }
         let range = try await track.load(.timeRange)
-        let start = ticks(range.start.seconds)
-        let end = ticks(range.end.seconds)
+        // Округляем внутрь дорожки, чтобы клип не выходил за её границы.
+        let start = Int64((range.start.seconds * Double(ticksPerSecond)).rounded(.up))
+        let end = Int64((range.end.seconds * Double(ticksPerSecond)).rounded(.down))
         return Clip(fileName: url.lastPathComponent, sourceDuration: end, inPoint: start, outPoint: end)
     }
 }
@@ -33,12 +34,33 @@ enum EditorError: LocalizedError {
     case noVideo
     case empty
     case export(String)
+    case speech(String)
+    case noAudio
 
     var errorDescription: String? {
         switch self {
         case .noVideo: return "В файле нет видеодорожки."
         case .empty: return "В проекте нет клипов."
         case .export(let reason): return "Экспорт не удался: \(reason)"
+        case .speech(let reason): return "Субтитры не сделаны: \(reason)"
+        case .noAudio: return "В файле нет звука."
         }
+    }
+}
+
+extension MusicItem {
+    /// Копирует выбранный в «Файлах» звук в медиатеку проекта.
+    static func imported(from source: URL, at start: Int64) async throws -> MusicItem {
+        let secured = source.startAccessingSecurityScopedResource()
+        defer { if secured { source.stopAccessingSecurityScopedResource() } }
+        let target = ProjectStore.mediaDirectory.appendingPathComponent("\(UUID().uuidString).\(source.pathExtension)")
+        try FileManager.default.copyItem(at: source, to: target)
+        guard let track = try await AVURLAsset(url: target).loadTracks(withMediaType: .audio).first else {
+            try? FileManager.default.removeItem(at: target)
+            throw EditorError.noAudio
+        }
+        let length = ticks(try await track.load(.timeRange).duration.seconds)
+        return MusicItem(fileName: target.lastPathComponent, title: source.deletingPathExtension().lastPathComponent,
+                         sourceDuration: length, start: start, outPoint: length)
     }
 }
