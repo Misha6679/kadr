@@ -132,11 +132,20 @@ struct TrackArea: View {
 
     // MARK: - Элементы
 
+    /// Если курсор вне выбранного элемента, переводим его туда, чтобы правки были видны.
+    private func select(_ item: EditSelection, _ start: Int64, _ end: Int64) {
+        selection = item
+        if !player.isPlaying, player.time < start || player.time >= end {
+            // Чуть глубже начала: надписи в первые доли секунды ещё проявляются.
+            player.seek(start + min(ticksPerSecond / 4, (end - start) / 2))
+        }
+    }
+
     private func textBlock(_ item: TextItem) -> some View {
         let selected = selection == .text(item.id)
         return block(item.text, item.isSubtitle ? .teal : .purple, length: item.duration, selected: selected)
             .accessibilityIdentifier("text")
-            .onTapGesture { selection = .text(item.id) }
+            .onTapGesture { select(.text(item.id), item.start, item.end) }
             .highPriorityGesture(drag(from: item.start) { value in
                 store.updateText(item.id) { $0.start = clamp(value, 0, max(0, project.duration - shortest)) }
             }, including: selected ? .all : .subviews)
@@ -197,7 +206,10 @@ struct TrackArea: View {
         return ClipTile(clip: clip, selected: selected, width: length(clip.duration), height: row)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("editclip")
-            .onTapGesture { selection = .clip(clip.id) }
+            .onTapGesture {
+                let start = project.start(of: project.clips.firstIndex { $0.id == clip.id } ?? 0)
+                select(.clip(clip.id), start, start + clip.duration)
+            }
             .overlay(alignment: .leading) {
                 if selected {
                     handle(from: Int64(Double(clip.inPoint) / clip.speed)) { value in

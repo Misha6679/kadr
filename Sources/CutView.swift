@@ -17,6 +17,7 @@ struct CutView: View {
     @State private var panel = Panel.trim
     @State private var importing = false
     @State private var newMarker = ""
+    @FocusState private var typing: Bool
 
     private var selected: Clip? { store.project.clips.first { $0.id == selection } }
 
@@ -158,6 +159,7 @@ struct CutView: View {
                     case .markers: markerPanel(clip)
                     }
                 }
+                .contentMargins(.horizontal, 3, for: .scrollContent)
             } else {
                 Text("Выберите клип на таймлайне")
                     .foregroundStyle(.secondary)
@@ -244,6 +246,8 @@ struct CutView: View {
             HStack {
                 TextField("Комментарий в позиции курсора", text: $newMarker)
                     .textFieldStyle(.roundedBorder)
+                    .focused($typing)
+                    .submitLabel(.done)
                 Button("Добавить") { addMarker() }
                     .disabled(newMarker.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -270,6 +274,7 @@ struct CutView: View {
         store.update(clip.id) { $0.markers.append(marker) }
         selection = clip.id
         newMarker = ""
+        typing = false
     }
 
     // MARK: - Нижняя панель (для управления одной рукой)

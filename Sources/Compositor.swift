@@ -44,7 +44,17 @@ final class Compositor: NSObject, AVVideoCompositing {
     private let context = CIContext(options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
     ])
-    private let outputSpace = CGColorSpace(name: CGColorSpace.itur_709)!
+    /// Пространство, в котором система сама читает видео с тегами Rec.709.
+    /// CGColorSpace.itur_709 использует другую гамму, и картинка становилась светлее исходной.
+    private let outputSpace: CGColorSpace = {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer)
+        guard let buffer else { return CGColorSpace(name: CGColorSpace.itur_709)! }
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        return CIImage(cvPixelBuffer: buffer).colorSpace ?? CGColorSpace(name: CGColorSpace.itur_709)!
+    }()
 
     var sourcePixelBufferAttributes: [String: any Sendable]? {
         [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]

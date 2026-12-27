@@ -34,6 +34,7 @@ struct ClipInspector: View {
                 case .frame: framing
                 }
             }
+            .contentMargins(.horizontal, 3, for: .scrollContent)
         }
     }
 
@@ -244,6 +245,7 @@ struct TextInspector: View {
             }
             .font(.caption)
         }
+        .contentMargins(.horizontal, 3, for: .scrollContent)
     }
 
     private func change(_ apply: (inout TextItem) -> Void) {

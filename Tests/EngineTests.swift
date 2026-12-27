@@ -227,24 +227,24 @@ final class EngineTests: XCTestCase {
     }
 
     func testExportSpeedMusicAndFades() async throws {
-        let url = try await makeVideo(seconds: 2)
+        let url = try await makeVideo(seconds: 1)
         var clip = try await MovieFile(url: url).makeClip()
         clip.speed = 0.5
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent("song.wav")
         try? FileManager.default.removeItem(at: wav)
         try writeTone(to: wav, seconds: 10)
-        var song = try await MusicItem.imported(from: wav, at: 600)
+        var song = try await MusicItem.imported(from: wav, at: 300)
         XCTAssertEqual(song.title, "song")
         XCTAssertEqual(song.outPoint, 6000, accuracy: 5)
         song.volume = 1
-        song.fadeOut = 600
+        song.fadeOut = 300
         let project = Project(clips: [clip], music: [song])
         let result = try await Exporter().render(project)
         let length = try await AVURLAsset(url: result).load(.duration).seconds
-        XCTAssertEqual(length, 4, accuracy: 0.1, "замедление вдвое, музыка обрезана по видео")
-        let silence = try await loudness(result, 0.2, 0.6)
-        let loud = try await loudness(result, 1.5, 2.5)
-        let ending = try await loudness(result, 3.8, 3.95)
+        XCTAssertEqual(length, 2, accuracy: 0.1, "замедление вдвое, музыка обрезана по видео")
+        let silence = try await loudness(result, 0.1, 0.4)
+        let loud = try await loudness(result, 0.8, 1.3)
+        let ending = try await loudness(result, 1.88, 1.97)
         XCTAssertLessThan(silence, 0.01)
         XCTAssertGreaterThan(loud, 0.1)
         XCTAssertLessThan(ending, loud * 0.4, "затухание")
@@ -264,13 +264,13 @@ final class EngineTests: XCTestCase {
     /// Последним: готовит проект, который откроет UI-тест.
     func testZPrepareDemoProject() async throws {
         let vertical = try await addTone(to: try await makeVideo(
-            transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 360, ty: 0), seconds: 3))
-        let horizontal = try await makeVideo(seconds: 5)
+            transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 360, ty: 0), seconds: 2))
+        let horizontal = try await makeVideo(seconds: 3)
         var first = try await MovieFile(url: vertical).makeClip()
         first.markers = [Marker(time: 0, text: "Проверка маркера")]
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent("Demo song.wav")
         try? FileManager.default.removeItem(at: wav)
-        try writeTone(to: wav, seconds: 6)
+        try writeTone(to: wav, seconds: 3)
         let project = Project(clips: [first, try await MovieFile(url: horizontal).makeClip()],
                               music: [try await MusicItem.imported(from: wav, at: 600)])
         try JSONEncoder().encode(project).write(to: ProjectStore.documents.appendingPathComponent("project.json"))

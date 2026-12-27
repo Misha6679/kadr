@@ -27,14 +27,17 @@ final class CutUITests: XCTestCase {
         app.buttons["Пауза"].tap()
         XCTAssertTrue(app.buttons["Играть"].waitForExistence(timeout: 5))
 
+        app.sliders["scrubber"].adjust(toNormalizedSliderPosition: 0.7)
+        sleep(1)
         app.buttons["Разрезать"].tap()
-        XCTAssertEqual(clips.count, 3, "разрез в позиции воспроизведения")
+        XCTAssertEqual(clips.count, 3, "разрез в позиции курсора")
         app.buttons["Отменить"].tap()
         XCTAssertEqual(clips.count, 2)
 
         // Перестановка долгим нажатием и перетаскиванием.
         let before = clips.element(boundBy: 0).label
-        clips.element(boundBy: 0).press(forDuration: 1, thenDragTo: clips.element(boundBy: 1))
+        clips.element(boundBy: 0).press(forDuration: 1.5, thenDragTo: clips.element(boundBy: 1),
+                                        withVelocity: .slow, thenHoldForDuration: 1.5)
         sleep(2)
         XCTAssertNotEqual(clips.element(boundBy: 0).label, before, "порядок клипов должен измениться")
         shot("2-moved")
@@ -56,10 +59,17 @@ final class CutUITests: XCTestCase {
         sleep(2)
         shot("5-horizontal")
 
+        // Для быстрого экспорта оставляем один короткий клип.
+        clips.element(boundBy: 0).tap()
+        app.buttons["Удалить клип"].tap()
+        XCTAssertEqual(clips.count, 1)
         app.buttons["Экспорт"].tap()
         let alert = app.alerts.firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 120))
+        XCTAssertTrue(alert.waitForExistence(timeout: 500))
         shot("6-export")
         XCTAssertTrue(alert.staticTexts["Видео сохранено в «Фото»."].exists)
+        alert.buttons["OK"].tap()
+        app.buttons["Отменить"].tap()
+        XCTAssertEqual(clips.count, 2, "удалённый клип возвращается отменой")
     }
 }

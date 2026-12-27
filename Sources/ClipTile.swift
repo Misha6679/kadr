@@ -9,17 +9,20 @@ struct ClipTile: View {
     @State private var thumbnail: UIImage?
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack {
             Color.gray.opacity(0.3)
             if let thumbnail {
                 Image(uiImage: thumbnail).resizable().scaledToFill()
             }
+        }
+        .frame(width: width, height: height)
+        .overlay(alignment: .bottomLeading) {
             Text(String(format: "%.1f с", seconds(clip.duration)))
                 .font(.caption2)
                 .padding(2)
                 .background(.black.opacity(0.6))
+                .fixedSize()
         }
-        .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.yellow : .clear, lineWidth: 3))
         .contentShape(Rectangle())
