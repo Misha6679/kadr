@@ -39,7 +39,7 @@ jobs:
           { echo '```'; grep -E 'error:|BUILD FAILED' build.log | sort -u | head -100; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   test:
-    runs-on: macos-26
+    runs-on: macos-26-intel   # очередь на arm64 бывает перегружена
     timeout-minutes: 45
     permissions:
       contents: write   # скриншоты и лог кладутся в ветку ci-report
