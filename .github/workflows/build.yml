@@ -1,0 +1,40 @@
+name: build-ipa
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build unsigned app
+        run: |
+          set -o pipefail
+          xcodebuild -project Kadr.xcodeproj -scheme Kadr -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+      - name: Package ipa
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Kadr.app Payload/
+          zip -qr Kadr.ipa Payload
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Kadr-ipa
+          path: Kadr.ipa
+      - name: Show errors
+        if: failure()
+        run: |
+          { echo '```'; grep -E 'error:|BUILD FAILED' build.log | sort -u | head -100; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore

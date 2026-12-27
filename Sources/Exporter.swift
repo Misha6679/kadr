@@ -1,0 +1,51 @@
+import AVFoundation
+import Combine
+import Photos
+
+@MainActor
+final class Exporter: ObservableObject {
+    @Published private(set) var progress: Double?
+    @Published var message: String?
+
+    func export(_ project: Project) async {
+        guard progress == nil else { return }
+        progress = 0
+        defer { progress = nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kadr-export.mp4")
+        try? FileManager.default.removeItem(at: url)
+        do {
+            let timeline = try await Timeline.build(project)
+            guard let session = AVAssetExportSession(asset: timeline.composition,
+                                                     presetName: AVAssetExportPresetHEVCHighestQuality) else {
+                throw EditorError.export("HEVC недоступен")
+            }
+            session.videoComposition = timeline.videoComposition
+            session.outputURL = url
+            session.outputFileType = .mp4
+
+            let watcher = Task {
+                while !Task.isCancelled {
+                    progress = Double(session.progress)
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+            await session.export()
+            watcher.cancel()
+            _ = await watcher.value
+            guard session.status == .completed else {
+                throw EditorError.export(session.error?.localizedDescription ?? "прерван")
+            }
+
+            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            guard status == .authorized || status == .limited else {
+                throw EditorError.export("нет доступа к «Фото». Разрешите в Настройках.")
+            }
+            try await PHPhotoLibrary.shared().performChanges {
+                _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            }
+            message = "Видео сохранено в «Фото»."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}

@@ -1,0 +1,124 @@
+import Combine
+import Foundation
+
+@MainActor
+final class ProjectStore: ObservableObject {
+    static let minClip = ticksPerSecond / 10
+
+    nonisolated static var documents: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    nonisolated static var mediaDirectory: URL {
+        let url = documents.appendingPathComponent("Media", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+    private static var projectURL: URL { documents.appendingPathComponent("project.json") }
+
+    @Published private(set) var project = Project()
+    @Published private(set) var canUndo = false
+    @Published var errorMessage: String?
+
+    private var history: [Project] = []
+
+    init() {
+        guard let data = try? Data(contentsOf: Self.projectURL) else { return }
+        do {
+            project = try JSONDecoder().decode(Project.self, from: data)
+            removeUnusedMedia()
+        } catch {
+            // Не затираем непрочитанный проект и не трогаем медиафайлы.
+            let backup = Self.documents.appendingPathComponent("project-broken-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.copyItem(at: Self.projectURL, to: backup)
+            errorMessage = "Не удалось открыть проект, сохранена копия: \(error.localizedDescription)"
+        }
+    }
+
+    /// Файлы удаляются только при запуске, чтобы отмена удаления клипа всегда работала.
+    private func removeUnusedMedia() {
+        // Пока есть копия непрочитанного проекта, медиафайлы могут быть нужны ей.
+        let documents = (try? FileManager.default.contentsOfDirectory(atPath: Self.documents.path)) ?? []
+        if documents.contains(where: { $0.hasPrefix("project-broken-") }) { return }
+        let used = Set(project.clips.map(\.fileName))
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.mediaDirectory.path)) ?? []
+        for file in files where !used.contains(file) {
+            try? FileManager.default.removeItem(at: Self.mediaDirectory.appendingPathComponent(file))
+        }
+    }
+
+    private func save() {
+        do {
+            try JSONEncoder().encode(project).write(to: Self.projectURL, options: .atomic)
+        } catch {
+            errorMessage = "Проект не сохранён: \(error.localizedDescription)"
+        }
+    }
+
+    /// Запомнить состояние перед изменением (для слайдеров вызывается один раз в начале жеста).
+    func checkpoint() {
+        history.append(project)
+        if history.count > 50 { history.removeFirst() }
+        canUndo = true
+    }
+
+    func undo() {
+        guard let previous = history.popLast() else { return }
+        project = previous
+        canUndo = !history.isEmpty
+        save()
+    }
+
+    func setAspect(_ aspect: Aspect) {
+        guard aspect != project.aspect else { return }
+        checkpoint()
+        project.aspect = aspect
+        save()
+    }
+
+    func add(_ clips: [Clip]) {
+        guard !clips.isEmpty else { return }
+        checkpoint()
+        project.clips.append(contentsOf: clips)
+        save()
+    }
+
+    /// Изменить клип без записи в историю (историю пишет checkpoint).
+    func update(_ id: Clip.ID, _ change: (inout Clip) -> Void) {
+        guard let index = project.clips.firstIndex(where: { $0.id == id }) else { return }
+        change(&project.clips[index])
+        save()
+    }
+
+    func delete(_ id: Clip.ID) {
+        checkpoint()
+        project.clips.removeAll { $0.id == id }
+        save()
+    }
+
+    func move(_ id: Clip.ID, to target: Clip.ID) {
+        guard id != target,
+              let from = project.clips.firstIndex(where: { $0.id == id }),
+              let to = project.clips.firstIndex(where: { $0.id == target }) else { return }
+        checkpoint()
+        let clip = project.clips.remove(at: from)
+        project.clips.insert(clip, at: to)
+        save()
+    }
+
+    func split(at time: Int64) {
+        guard let (index, offset) = project.locate(time) else { return }
+        let clip = project.clips[index]
+        guard offset >= Self.minClip, clip.duration - offset >= Self.minClip else { return }
+        checkpoint()
+        let cut = clip.inPoint + offset
+        var left = clip
+        left.outPoint = cut
+        left.markers = clip.markers.filter { $0.time < cut }
+        var right = clip
+        right.id = UUID()
+        right.inPoint = cut
+        right.markers = clip.markers.filter { $0.time >= cut }
+        project.clips.replaceSubrange(index...index, with: [left, right])
+        save()
+    }
+}
