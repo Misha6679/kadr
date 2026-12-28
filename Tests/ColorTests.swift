@@ -250,7 +250,7 @@ final class ColorTests: XCTestCase {
         func value(_ x: Double, _ y: Double, at time: Int64 = 0) -> Double {
             var output = [Float](repeating: -1, count: 4)
             let spot = CGRect(x: Int(x * 200), y: Int((1 - y) * 100), width: 1, height: 1)
-            context.render(Grader.apply([node], to: image, encoding: .video, time: time), toBitmap: &output, rowBytes: 16,
+            context.render(Grader.apply([node], to: image, encoding: .video, time: time).image, toBitmap: &output, rowBytes: 16,
                            bounds: spot, format: .RGBAf, colorSpace: nil)
             return Double(output[0])
         }
@@ -375,7 +375,7 @@ final class ColorTests: XCTestCase {
     }
 
     private func run(_ nodes: [ColorNode], _ encoding: Encoding, _ colors: [Pixel]) -> [Pixel] {
-        render(colors) { Grader.apply(nodes, to: $0, encoding: encoding) }
+        render(colors) { Grader.apply(nodes, to: $0, encoding: encoding).image }
     }
 
     private func apply(_ table: Lut.Table, _ colors: [Pixel]) -> [Pixel] {

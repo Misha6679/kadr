@@ -27,7 +27,9 @@ enum Grader {
     }
 
     /// time — время исходного файла, нужно маскам со слежением.
-    static func apply(_ nodes: [ColorNode], to source: CIImage, encoding start: Encoding, time: Int64 = 0) -> CIImage {
+    /// Возвращает картинку и то, что теперь означают её числа.
+    static func apply(_ nodes: [ColorNode], to source: CIImage, encoding start: Encoding,
+                      time: Int64 = 0) -> (image: CIImage, encoding: Encoding) {
         var image = source
         var encoding = start
         for group in nodes.groups {
@@ -39,7 +41,7 @@ enum Grader {
                 // Нейтральный слой пропускать нельзя: он закрывает собой то, что под ним.
                 if node.isNeutral && (first || node.join == .parallel) { continue }
                 let mask = node.cst == nil ? self.mask(node.mask, input, time) : nil
-                if node.showsMask, let mask { return mask }
+                if node.showsMask, let mask { return (mask, .video) }
                 let output = render(node, input, inputEncoding)
                 if let cst = node.cst, first {
                     image = output
@@ -50,7 +52,7 @@ enum Grader {
                 }
             }
         }
-        return image
+        return (image, encoding)
     }
 
     private static func add(_ node: CIImage, over sum: CIImage, reference: CIImage, mask: CIImage?, strength: Double) -> CIImage {
@@ -118,7 +120,7 @@ enum Grader {
         return image
     }
 
-    private static func convert(_ input: CIImage, _ cst: CST) -> CIImage {
+    static func convert(_ input: CIImage, _ cst: CST) -> CIImage {
         if cst.isIdentity { return input }
         let matrix = cst.matrix
         return self.cst.apply(extent: input.extent, arguments: [

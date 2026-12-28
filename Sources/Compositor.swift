@@ -44,12 +44,14 @@ final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let next: ClipLayer?
     let overlays: [OverlayLayer]
     let texts: [TextLayer]
+    let format: Output
 
-    init(start: Int64, end: Int64, layer: ClipLayer, next: ClipLayer?, overlays: [OverlayLayer], texts: [TextLayer]) {
+    init(start: Int64, end: Int64, layer: ClipLayer, next: ClipLayer?, overlays: [OverlayLayer], texts: [TextLayer], format: Output) {
         self.start = start
         self.end = end
         self.layer = layer
         self.next = next
+        self.format = format
         self.texts = texts.filter { $0.item.start < end && $0.item.end > start }
         timeRange = CMTimeRange(start: cmTime(start), end: cmTime(end))
         let visible = overlays.filter { $0.layer.start < end && $0.end > start }
@@ -62,7 +64,7 @@ final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
 }
 
 /// Один компоновщик для предпросмотра и экспорта, поэтому картинка в них совпадает.
-final class Compositor: NSObject, AVVideoCompositing {
+class Compositor: NSObject, AVVideoCompositing {
     /// Общие на всё приложение: предпросмотр во время жеста меняет компоновку много раз в секунду.
     private static let context = CIContext(options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
@@ -117,7 +119,14 @@ final class Compositor: NSObject, AVVideoCompositing {
             image = draw(text, at: time, canvas).composited(over: image)
         }
 
-        Self.context.render(image.cropped(to: canvas), to: output, bounds: canvas, colorSpace: Self.outputSpace)
+        image = image.cropped(to: canvas)
+        if instruction.format == .hlg {
+            // Кодируем в HLG сами. Перевод туда и обратно через одно пространство оставляет числа как есть.
+            let signal = Grader.convert(image, CST(input: .working, output: .hlg, toneMap: false, fitGamut: false))
+            image = signal.matchedToWorkingSpace(from: Self.outputSpace) ?? signal
+            CVBufferSetAttachment(output, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+        }
+        Self.context.render(image, to: output, bounds: canvas, colorSpace: Self.outputSpace)
         ScopeFeed.shared.submit(output)
         request.finish(withComposedVideoFrame: output)
     }
@@ -148,8 +157,20 @@ final class Compositor: NSObject, AVVideoCompositing {
         let signal = orient(CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()]), with: layer.transform)
         let graded = Grader.apply(nodes, to: signal, encoding: layer.encoding,
                                   time: layer.clip.sourceTime(at: time - layer.start))
-        let image = graded.matchedToWorkingSpace(from: Self.outputSpace) ?? graded
-        return apply(effects, to: image, time: time)
+        return apply(effects, to: linear(graded.image, graded.encoding, instruction(request).format), time: time)
+    }
+
+    private func instruction(_ request: AVAsynchronousVideoCompositionRequest) -> RenderInstruction {
+        request.videoCompositionInstruction as! RenderInstruction   // проверено в startRequest
+    }
+
+    /// Сигнал после графа -> линейный свет для эффектов и сложения слоёв.
+    private func linear(_ image: CIImage, _ encoding: Encoding, _ format: Output) -> CIImage {
+        // В SDR числа графа попадают в файл без изменений, поэтому переводим их через пространство самого файла.
+        if format == .sdr { return image.matchedToWorkingSpace(from: Self.outputSpace) ?? image }
+        // Log без CST остаётся блёклым и в HDR, а не превращается в свет сам собой.
+        let known = encoding.curve == .hlg || encoding.curve == .pq || encoding.curve == .linear
+        return Grader.convert(image, CST(input: known ? encoding : .video, output: .working, toneMap: false, fitGamut: false))
     }
 
     /// Размер, место, поворот и видимость клипа в кадре. Вокруг картинки остаётся прозрачность.
@@ -288,5 +309,12 @@ final class Compositor: NSObject, AVVideoCompositing {
             .concatenating(CGAffineTransform(scaleX: scale, y: scale))
             .concatenating(CGAffineTransform(translationX: centerX, y: centerY))
         return fade(layer.image.transformed(by: move), opacity)
+    }
+}
+
+/// Тот же компоновщик с 10-битным выходом для HDR.
+final class HDRCompositor: Compositor {
+    override var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
+        [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)]
     }
 }

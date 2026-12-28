@@ -143,6 +143,8 @@ struct ColorView: View {
             let before = comparing, input = picking, chosen = node
             player.adjust = { project in
                 var shown = project
+                // Пипетке и маске нужны сами числа ноды, без перевода в HDR.
+                if !before { shown.output = .sdr }
                 shown.update(selection) { clip in
                     if before {
                         for index in clip.nodes.indices where clip.nodes[index].cst == nil { clip.nodes[index].enabled = false }
@@ -212,7 +214,7 @@ struct ColorView: View {
             // Непрозрачный слой закрыл бы то, что под ним, целиком.
             if join == .layer { new.strength = 0.5 }
         case .cst:
-            new.cst = CST(input: source)
+            new.cst = CST(input: source, output: source.curve.peak > 1 ? project.output.encoding : .video)
         }
         let after = min(node, clip.nodes.count - 1)
         store.checkpoint()

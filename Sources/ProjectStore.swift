@@ -91,10 +91,19 @@ final class ProjectStore: ObservableObject {
         save()
     }
 
+    func setOutput(_ output: Output) {
+        guard output != project.output else { return }
+        checkpoint()
+        project.output = output
+        project.clips = project.clips.map(project.matched)
+        for index in project.overlays.indices { project.overlays[index].clip = project.matched(project.overlays[index].clip) }
+        save()
+    }
+
     func add(_ clips: [Clip]) {
         guard !clips.isEmpty else { return }
         checkpoint()
-        project.clips.append(contentsOf: clips)
+        project.clips.append(contentsOf: clips.map(project.matched))
         save()
     }
 

@@ -56,9 +56,12 @@ struct EditView: View {
                 })) {
                     ForEach([24, 30, 60], id: \.self) { Text("\($0) кадров/с").tag($0) }
                 }
+                Picker("Цвет готового видео", selection: Binding(get: { project.output }, set: { store.setOutput($0) })) {
+                    ForEach(Output.allCases) { Text($0.title).tag($0) }
+                }
                 Toggle("Безопасная зона", isOn: $showsGuides)
             } label: {
-                Label("\(project.aspect.rawValue) · \(project.frameRate)", systemImage: "aspectratio")
+                Label("\(project.aspect.rawValue) · \(project.frameRate)\(project.output == .hlg ? " · HDR" : "")", systemImage: "aspectratio")
             }
             .accessibilityIdentifier("format")
             Spacer()

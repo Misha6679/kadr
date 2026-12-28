@@ -1,3 +1,4 @@
+import CoreImage
 import CoreVideo
 import SwiftUI
 
@@ -26,7 +27,8 @@ final class ScopeFeed: @unchecked Sendable {
         guard let buffer = lock.withLock({ last }) else { return nil }
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+              let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
         var sum = SIMD3<Double>.zero
@@ -68,6 +70,21 @@ final class ScopeFeed: @unchecked Sendable {
         if open { wake() }
     }
 
+    private static let context = CIContext(options: [.workingColorSpace: NSNull()])
+
+    /// Кадр HDR приходит в 10 битах YCbCr: для скопа переписываем его уменьшенным в обычный RGB, числа сигнала те же.
+    private static func readable(_ buffer: CVPixelBuffer) -> CVPixelBuffer {
+        if CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA { return buffer }
+        let source = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+        let small = source.transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
+        var created: CVPixelBuffer?
+        CVPixelBufferCreate(nil, Int(small.extent.width), Int(small.extent.height), kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &created)
+        guard let created else { return buffer }
+        context.render(small, to: created, bounds: small.extent, colorSpace: nil)
+        return created
+    }
+
     private func wake() {
         let idle: Bool = lock.withLock {
             if busy || pending == nil { return false }
@@ -90,7 +107,7 @@ final class ScopeFeed: @unchecked Sendable {
                 return (buffer, kind, publish)
             }
             guard let (buffer, kind, publish) = next else { return }
-            let image = ScopePicture(kind, buffer).image(kind)
+            let image = ScopePicture(kind, Self.readable(buffer)).image(kind)
             DispatchQueue.main.async { publish(image) }
             usleep(50_000)
         }
@@ -122,7 +139,8 @@ struct ScopePicture {
     init(_ kind: ScopeKind, _ buffer: CVPixelBuffer) {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return }
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+              let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return }
         let columns = CVPixelBufferGetWidth(buffer), rows = CVPixelBufferGetHeight(buffer)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
         // Примерно 240 на 200 точек кадра: для скопа достаточно и не мешает воспроизведению.

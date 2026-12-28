@@ -96,6 +96,37 @@ final class EngineTests: XCTestCase {
         }
     }
 
+    /// Проект в HDR: HLG-источник проходит насквозь, SDR-видео встаёт на свою яркость, файл помечен как HLG 10 бит.
+    func testHLGExport() async throws {
+        let hdr = try await MovieFile(url: try await makeVideo(seconds: 1, hlg: true)).makeClip()
+        let plain = try await MovieFile(url: try await makeVideo(seconds: 1)).makeClip()
+        var project = Project(aspect: .horizontal, output: .hlg)
+        project.clips = [project.matched(hdr)]
+        XCTAssertEqual(project.clips[0].nodes[1].cst?.output, .hlg)
+        var overlay = project.makeOverlay(plain, at: 0)
+        overlay.clip.placement = Placement(scale: 0.5)
+        project.overlays = [overlay]
+
+        let result = try await Exporter().render(project)
+        let track = try await AVURLAsset(url: result).loadTracks(withMediaType: .video)[0]
+        let format = try await track.load(.formatDescriptions)[0]
+        XCTAssertEqual(format.mediaSubType, .hevc)
+        XCTAssertEqual(format.extensions[.transferFunction], .transferFunction(.itu_R_2100_HLG))
+        XCTAssertEqual(format.extensions[.colorPrimaries], .colorPrimaries(.itu_R_2020))
+        XCTAssertEqual(CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent) as? Int, 10)
+
+        // Читаем готовый файл без преобразований: в SDR-проекте с выключенной CST видны числа как есть.
+        let copy = ProjectStore.mediaDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        try FileManager.default.copyItem(at: result, to: copy)
+        var exported = try await MovieFile(url: copy).makeClip()
+        exported.nodes[1].enabled = false
+        let image = try await frame(Project(aspect: .horizontal, clips: [exported]), at: 300)
+        for (x, y, code) in [(0.1, 0.1, 64.0), (0.9, 0.9, 128), (0.9, 0.1, 192), (0.1, 0.9, 230)] {
+            XCTAssertEqual(signal(image, x, y).g, code, accuracy: 4, "HLG насквозь")
+        }
+        XCTAssertEqual(signal(image, 0.65, 0.65).g, 114.1, accuracy: 4, "серый 128 из SDR")
+    }
+
     /// Клетчатый квадрат едет вправо, форма должна поехать за ним в обе стороны от середины клипа.
     func testTracker() async throws {
         let url = try await makeVideo(seconds: 1) { base, stride, frame in

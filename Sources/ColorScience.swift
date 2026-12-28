@@ -149,6 +149,9 @@ struct Encoding: Codable, Equatable {
 
     /// Обычное SDR-видео. Таким сигналом заканчивается граф.
     static let video = Encoding(gamut: .rec709, curve: .gamma24)
+    static let hlg = Encoding(gamut: .rec2020, curve: .hlg)
+    /// Рабочее пространство Core Image, в котором складываются слои.
+    static let working = Encoding(gamut: .rec709, curve: .linear)
 
     /// Определяет кодировку дорожки по цветовым тегам файла.
     static func of(_ format: CMFormatDescription) -> Encoding {
@@ -178,6 +181,15 @@ struct Encoding: Codable, Equatable {
               let format = try await track.load(.formatDescriptions).first else { return .video }
         return of(format)
     }
+}
+
+/// В чём сохраняется готовое видео.
+enum Output: String, Codable, CaseIterable, Identifiable {
+    case sdr, hlg
+
+    var id: String { rawValue }
+    var title: String { self == .sdr ? "SDR, Rec.709" : "HDR, HLG 10 бит" }
+    var encoding: Encoding { self == .sdr ? .video : .hlg }
 }
 
 /// Color Space Transform: вход -> линейный свет -> выход.

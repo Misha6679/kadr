@@ -36,7 +36,7 @@ final class PlayerModel: ObservableObject {
         let clips = project.clips.enumerated().map { "\($1.fileName):\($1.inPoint):\($1.outPoint):\($1.speed):\(starts[$0])" }
         let music = project.music.map { "\($0.fileName):\($0.inPoint):\($0.outPoint):\($0.start)" }
         let overlays = project.overlays.map { "\($0.clip.fileName):\($0.clip.inPoint):\($0.clip.outPoint):\($0.clip.speed):\($0.start)" }
-        return [clips, overlays, music].map { $0.joined(separator: "|") }.joined(separator: "/")
+        return [clips, overlays, music, [project.output.rawValue]].map { $0.joined(separator: "|") }.joined(separator: "/")
     }
 
     /// Обновить предпросмотр. Одновременно идёт одна сборка, следом берётся самое свежее состояние проекта,

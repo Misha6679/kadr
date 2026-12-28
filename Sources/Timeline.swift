@@ -156,22 +156,24 @@ struct Timeline {
             let fadeOut = project.transitionLength(at: index + 1)
             if end - fadeOut > layer.start + fadeIn {
                 instructions.append(RenderInstruction(start: layer.start + fadeIn, end: end - fadeOut,
-                                                      layer: layer, next: nil, overlays: overlays, texts: texts))
+                                                      layer: layer, next: nil, overlays: overlays, texts: texts,
+                                                      format: project.output))
             }
             if fadeOut > 0 {
                 instructions.append(RenderInstruction(start: end - fadeOut, end: end,
                                                       layer: layer, next: layers[index + 1],
-                                                      overlays: overlays, texts: texts))
+                                                      overlays: overlays, texts: texts, format: project.output))
             }
         }
         let result = AVMutableVideoComposition()
-        result.customVideoCompositorClass = Compositor.self
+        let hdr = project.output == .hlg
+        result.customVideoCompositorClass = hdr ? HDRCompositor.self : Compositor.self
         result.renderSize = project.aspect.renderSize
         result.frameDuration = CMTime(value: 1, timescale: CMTimeScale(project.frameRate))
         result.instructions = instructions
-        result.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        result.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        result.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        result.colorPrimaries = hdr ? AVVideoColorPrimaries_ITU_R_2020 : AVVideoColorPrimaries_ITU_R_709_2
+        result.colorTransferFunction = hdr ? AVVideoTransferFunction_ITU_R_2100_HLG : AVVideoTransferFunction_ITU_R_709_2
+        result.colorYCbCrMatrix = hdr ? AVVideoYCbCrMatrix_ITU_R_2020 : AVVideoYCbCrMatrix_ITU_R_709_2
         return result
     }
 }

@@ -441,6 +441,7 @@ struct Project: Codable, Equatable {
     var texts: [TextItem] = []
     var music: [MusicItem] = []
     var frameRate = 30
+    var output = Output.sdr
 
     /// Длина перехода перед клипом: не больше половины каждого из соседей.
     func transitionLength(at index: Int) -> Int64 {
@@ -487,6 +488,18 @@ struct Project: Codable, Equatable {
         }
     }
 
+    /// Переводит ноды CST клипа с ярким источником (HDR, Log) на формат готового видео.
+    /// Настройки, которые пользователь направил в другое пространство, не трогает.
+    func matched(_ clip: Clip) -> Clip {
+        var result = clip
+        for index in clip.nodes.indices {
+            guard let cst = clip.nodes[index].cst, cst.input.curve.peak > 1,
+                  Output.allCases.contains(where: { $0.encoding == cst.output }) else { continue }
+            result.nodes[index].cst?.output = output.encoding
+        }
+        return result
+    }
+
     // MARK: Наложения
 
     /// Ряды наложений: пересекающиеся по времени лежат на разных, верхний ряд рисуется поверх.
@@ -512,14 +525,14 @@ struct Project: Codable, Equatable {
     /// Новое наложение: уменьшено, справа сверху, не дальше конца видео.
     func makeOverlay(_ source: Clip, at time: Int64) -> Overlay {
         let start = clamp(time, 0, max(0, duration - ticksPerSecond))
-        var clip = source
+        var clip = matched(source)
         clip.outPoint = min(clip.outPoint, clip.inPoint + max(ticksPerSecond, duration - start))
         clip.fill = false
         clip.placement = Placement(scale: 0.5, x: 0.2, y: -0.2)
         return Overlay(clip: clip, start: start)
     }
 
-    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, overlays, texts, music, frameRate }
+    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, overlays, texts, music, frameRate, output }
 }
 
 extension Project {
@@ -532,6 +545,7 @@ extension Project {
         texts = try c.decodeIfPresent([TextItem].self, forKey: .texts) ?? []
         music = try c.decodeIfPresent([MusicItem].self, forKey: .music) ?? []
         frameRate = try c.decodeIfPresent(Int.self, forKey: .frameRate) ?? 30
+        output = try c.decodeIfPresent(Output.self, forKey: .output) ?? .sdr
     }
 }
 
