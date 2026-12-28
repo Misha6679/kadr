@@ -213,6 +213,34 @@ extension Clip {
     }
 }
 
+// MARK: - Наложение
+
+/// Видео поверх основной дорожки. Начало задаётся на таймлайне проекта, остальное — как у обычного клипа.
+struct Overlay: Codable, Equatable, Identifiable {
+    var clip: Clip
+    var start: Int64
+    var fadeIn: Int64 = 0
+    var fadeOut: Int64 = 0
+
+    var id: Clip.ID { clip.id }
+    var end: Int64 { start + clip.duration }
+
+    /// Сдвигает начало, конец остаётся на месте.
+    mutating func trimStart(to value: Int64) {
+        let fixedEnd = end
+        let earliest = max(0, start - Int64(Double(clip.inPoint) / clip.speed))
+        let wanted = clamp(value, earliest, fixedEnd)
+        let length = Int64((Double(fixedEnd - wanted) * clip.speed).rounded())
+        clip.inPoint = clamp(clip.outPoint - length, 0, clip.outPoint - ProjectStore.minClip)
+        start = max(0, fixedEnd - clip.duration)
+    }
+
+    mutating func trimEnd(to value: Int64) {
+        let length = Int64((Double(value - start) * clip.speed).rounded())
+        clip.outPoint = clamp(clip.inPoint + length, clip.inPoint + ProjectStore.minClip, clip.sourceDuration)
+    }
+}
+
 // MARK: - Текст и музыка
 
 enum TextFont: String, Codable, CaseIterable, Identifiable {
@@ -293,9 +321,10 @@ struct MusicItem: Codable, Equatable, Identifiable {
 // MARK: - Проект
 
 struct Project: Codable, Equatable {
-    var schemaVersion = 2
+    var schemaVersion = 3
     var aspect = Aspect.vertical
     var clips: [Clip] = []
+    var overlays: [Overlay] = []
     var texts: [TextItem] = []
     var music: [MusicItem] = []
     var frameRate = 30
@@ -336,7 +365,39 @@ struct Project: Codable, Equatable {
         return (index, clamp(time - all[index], 0, clips[index].duration))
     }
 
-    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, texts, music, frameRate }
+    // MARK: Наложения
+
+    /// Ряды наложений: пересекающиеся по времени лежат на разных, верхний ряд рисуется поверх.
+    var overlayLanes: [Int] { assignLanes(overlays.map { ($0.start, $0.end) }) }
+
+    /// Конец последнего элемента на любой дорожке. Может быть дальше конца видео.
+    var contentEnd: Int64 {
+        let ends = overlays.map(\.end) + texts.map(\.end) + music.map(\.end)
+        return max(duration, ends.max() ?? 0)
+    }
+
+    /// Начало клипа или наложения на таймлайне.
+    func start(of id: Clip.ID) -> Int64 {
+        if let overlay = overlays.first(where: { $0.id == id }) { return overlay.start }
+        return start(of: clips.firstIndex { $0.id == id } ?? 0)
+    }
+
+    /// Время исходника под позицией таймлайна для клипа или наложения.
+    func sourceTime(of clip: Clip, at time: Int64) -> Int64 {
+        clip.sourceTime(at: clamp(time - start(of: clip.id), 0, clip.duration))
+    }
+
+    /// Новое наложение: уменьшено, справа сверху, не дальше конца видео.
+    func makeOverlay(_ source: Clip, at time: Int64) -> Overlay {
+        let start = clamp(time, 0, max(0, duration - ticksPerSecond))
+        var clip = source
+        clip.outPoint = min(clip.outPoint, clip.inPoint + max(ticksPerSecond, duration - start))
+        clip.fill = false
+        clip.placement = Placement(scale: 0.5, x: 0.2, y: -0.2)
+        return Overlay(clip: clip, start: start)
+    }
+
+    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, overlays, texts, music, frameRate }
 }
 
 extension Project {
@@ -345,6 +406,7 @@ extension Project {
         self.init()
         aspect = try c.decode(Aspect.self, forKey: .aspect)
         clips = try c.decode([Clip].self, forKey: .clips)
+        overlays = try c.decodeIfPresent([Overlay].self, forKey: .overlays) ?? []
         texts = try c.decodeIfPresent([TextItem].self, forKey: .texts) ?? []
         music = try c.decodeIfPresent([MusicItem].self, forKey: .music) ?? []
         frameRate = try c.decodeIfPresent(Int.self, forKey: .frameRate) ?? 30

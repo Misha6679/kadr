@@ -9,12 +9,27 @@ struct ClipLayer {
     let start: Int64
 }
 
+/// Наложение поверх основного видео. Клипы одного ряда лежат на одной дорожке.
+struct OverlayLayer {
+    let layer: ClipLayer
+    let lane: Int
+    let end: Int64
+    let fadeIn: Int64
+    let fadeOut: Int64
+
+    func visibility(at time: Int64) -> Double {
+        let appear = fadeIn > 0 ? Double(time - layer.start) / Double(fadeIn) : 1
+        let leave = fadeOut > 0 ? Double(end - time) / Double(fadeOut) : 1
+        return clamp(min(appear, leave), 0, 1)
+    }
+}
+
 struct TextLayer {
     let item: TextItem
     let image: CIImage
 }
 
-/// Участок таймлайна: один клип или переход между двумя, плюс надписи поверх.
+/// Участок таймлайна: один клип или переход между двумя, поверх — наложения и надписи.
 final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
     let enablePostProcessing = false
@@ -26,16 +41,22 @@ final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let end: Int64
     let layer: ClipLayer
     let next: ClipLayer?
+    let overlays: [OverlayLayer]
     let texts: [TextLayer]
 
-    init(start: Int64, end: Int64, layer: ClipLayer, next: ClipLayer?, texts: [TextLayer]) {
+    init(start: Int64, end: Int64, layer: ClipLayer, next: ClipLayer?, overlays: [OverlayLayer], texts: [TextLayer]) {
         self.start = start
         self.end = end
         self.layer = layer
         self.next = next
         self.texts = texts.filter { $0.item.start < end && $0.item.end > start }
         timeRange = CMTimeRange(start: cmTime(start), end: cmTime(end))
-        requiredSourceTrackIDs = [layer.trackID, next?.trackID].compactMap { $0 }.map { NSNumber(value: $0) }
+        let visible = overlays.filter { $0.layer.start < end && $0.end > start }
+        self.overlays = visible
+        var tracks: Set<CMPersistentTrackID> = [layer.trackID]
+        if let next { tracks.insert(next.trackID) }
+        for overlay in visible { tracks.insert(overlay.layer.trackID) }
+        requiredSourceTrackIDs = tracks.map { NSNumber(value: $0) }
     }
 }
 
@@ -80,6 +101,11 @@ final class Compositor: NSObject, AVVideoCompositing {
             image = transition(next.clip.transition?.kind ?? .dissolve, from: image,
                                to: render(next, at: time, request, canvas), clamp(progress, 0, 1), canvas)
         }
+        for overlay in instruction.overlays where time >= overlay.layer.start && time < overlay.end {
+            guard let frame = picture(overlay.layer, at: time, request) else { continue }
+            let placed = arrange(frame, overlay.layer, at: time, canvas, crop: true)
+            image = fade(placed, overlay.visibility(at: time)).composited(over: image)
+        }
         for text in instruction.texts where time >= text.item.start && time < text.item.end {
             image = draw(text, at: time, canvas).composited(over: image)
         }
@@ -93,31 +119,41 @@ final class Compositor: NSObject, AVVideoCompositing {
     private func render(_ layer: ClipLayer, at time: Int64, _ request: AVAsynchronousVideoCompositionRequest,
                         _ canvas: CGRect) -> CIImage {
         let black = CIImage(color: .black).cropped(to: canvas)
-        guard let buffer = request.sourceFrame(byTrackID: layer.trackID) else { return black }
-        let clip = layer.clip
-        var image = orient(CIImage(cvPixelBuffer: buffer), with: layer.transform)
-        for node in clip.nodes { image = grade(image, node) }
-        image = apply(clip.effects, to: image, time: time)
-
+        guard let image = picture(layer, at: time, request) else { return black }
         var background = black
-        if clip.blurredBackground {
+        if layer.clip.blurredBackground {
             let cover = place(image, in: canvas, fill: true)
             background = grade(blur(cover, sigma: canvas.width * 0.04), ColorNode(exposure: -0.8)).composited(over: black)
         }
+        return arrange(image, layer, at: time, canvas).composited(over: background).cropped(to: canvas)
+    }
+
+    /// Кадр исходника с цветом и эффектами. nil, если кадра в этот момент нет.
+    private func picture(_ layer: ClipLayer, at time: Int64, _ request: AVAsynchronousVideoCompositionRequest) -> CIImage? {
+        guard let buffer = request.sourceFrame(byTrackID: layer.trackID) else { return nil }
+        var image = orient(CIImage(cvPixelBuffer: buffer), with: layer.transform)
+        for node in layer.clip.nodes { image = grade(image, node) }
+        return apply(layer.clip.effects, to: image, time: time)
+    }
+
+    /// Размер, место, поворот и видимость клипа в кадре. Вокруг картинки остаётся прозрачность.
+    /// crop: наложение в режиме «заполнить» принимает форму кадра, а не вылезает за неё.
+    private func arrange(_ image: CIImage, _ layer: ClipLayer, at time: Int64, _ canvas: CGRect,
+                         crop: Bool = false) -> CIImage {
+        let clip = layer.clip
         let placement = clip.placement(at: clip.sourceTime(at: time - layer.start))
         var placed = place(image, in: canvas, fill: clip.fill && !clip.blurredBackground)
-        if placement != Placement() {
-            let scale = CGFloat(placement.scale)
-            let angle = CGFloat(-placement.rotation * Double.pi / 180)
-            let centerX = canvas.midX + CGFloat(placement.x) * canvas.width
-            let centerY = canvas.midY - CGFloat(placement.y) * canvas.height
-            let move = CGAffineTransform(translationX: -canvas.midX, y: -canvas.midY)
-                .concatenating(CGAffineTransform(scaleX: scale, y: scale))
-                .concatenating(CGAffineTransform(rotationAngle: angle))
-                .concatenating(CGAffineTransform(translationX: centerX, y: centerY))
-            placed = fade(placed.transformed(by: move), placement.opacity)
-        }
-        return placed.composited(over: background).cropped(to: canvas)
+        if crop { placed = placed.cropped(to: canvas) }
+        if placement == Placement() { return placed }
+        let scale = CGFloat(placement.scale)
+        let angle = CGFloat(-placement.rotation * Double.pi / 180)
+        let centerX = canvas.midX + CGFloat(placement.x) * canvas.width
+        let centerY = canvas.midY - CGFloat(placement.y) * canvas.height
+        let move = CGAffineTransform(translationX: -canvas.midX, y: -canvas.midY)
+            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+            .concatenating(CGAffineTransform(rotationAngle: angle))
+            .concatenating(CGAffineTransform(translationX: centerX, y: centerY))
+        return fade(placed.transformed(by: move), placement.opacity)
     }
 
     /// preferredTransform задан в координатах с началом сверху слева, Core Image — снизу слева.

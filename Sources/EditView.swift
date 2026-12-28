@@ -1,4 +1,5 @@
 import AVFoundation
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -9,7 +10,12 @@ struct EditView: View {
     @State private var choosingMusic = false
     @State private var captioning = false
     @State private var showsGuides = false
-    @State private var textDrag: CGPoint?
+    @State private var pickedVideo: PhotosPickerItem?
+    @State private var importing = false
+    @State private var dragBase: (x: Double, y: Double)?
+    @State private var pinchBase: Double?
+    @GestureState private var dragging = false
+    @GestureState private var pinching = false
     @FocusState private var typing: Bool
 
     private var project: Project { store.project }
@@ -20,7 +26,8 @@ struct EditView: View {
             preview
             transport
             if !typing {
-                TrackArea(player: player, selection: $selection).frame(height: 168)
+                TrackArea(player: player, selection: $selection)
+                    .frame(height: project.overlays.isEmpty ? 168 : 188)
             }
             addRow
             inspector.frame(height: 176)
@@ -29,6 +36,9 @@ struct EditView: View {
         .padding(.bottom, 8)
         .fileImporter(isPresented: $choosingMusic, allowedContentTypes: [.audio]) { result in
             Task { await addMusic(result) }
+        }
+        .onChange(of: pickedVideo) { _, item in
+            if let item { Task { await addOverlay(item) } }
         }
     }
 
@@ -70,28 +80,86 @@ struct EditView: View {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(dragText(in: frame))
+            .gesture(move(in: frame))
+            .simultaneousGesture(pinch)
+            // Система может прервать жест без onEnded, например вторым пальцем.
+            .onChange(of: dragging) { _, active in if !active { dragBase = nil } }
+            .onChange(of: pinching) { _, active in if !active { pinchBase = nil } }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement()
+        .accessibilityIdentifier("canvas")
     }
 
-    /// Выбранную надпись можно двигать пальцем прямо по кадру.
-    private func dragText(in frame: CGRect) -> some Gesture {
+    /// Выбранную надпись или наложение можно двигать пальцем прямо по кадру.
+    private func move(in frame: CGRect) -> some Gesture {
         DragGesture(minimumDistance: 3)
+            .updating($dragging) { _, active, _ in active = true }
             .onChanged { value in
-                guard case .text(let id) = selection, let item = project.texts.first(where: { $0.id == id }),
-                      frame.width > 0, frame.height > 0 else { return }
-                if textDrag == nil {
-                    store.checkpoint()
-                    textDrag = CGPoint(x: item.x, y: item.y)
-                }
-                guard let base = textDrag else { return }
-                store.updateText(id) {
-                    $0.x = clamp(base.x + value.translation.width / frame.width, 0, 1)
-                    $0.y = clamp(base.y + value.translation.height / frame.height, 0, 1)
+                guard frame.width > 0, frame.height > 0 else { return }
+                let dx = Double(value.translation.width / frame.width)
+                let dy = Double(value.translation.height / frame.height)
+                if case .text(let id) = selection, let item = project.texts.first(where: { $0.id == id }) {
+                    let base = startDrag(item.x, item.y)
+                    store.updateText(id) {
+                        $0.x = clamp(base.x + dx, 0, 1)
+                        $0.y = clamp(base.y + dy, 0, 1)
+                    }
+                } else if let item = overlayUnderCursor {
+                    let now = item.clip.placement(at: project.sourceTime(of: item.clip, at: player.time))
+                    let base = startDrag(now.x, now.y)
+                    place(item) {
+                        $0.x = clamp(base.x + dx, -1, 1)
+                        $0.y = clamp(base.y + dy, -1, 1)
+                    }
                 }
             }
-            .onEnded { _ in textDrag = nil }
+    }
+
+    /// Размер наложения меняется двумя пальцами.
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .updating($pinching) { _, active, _ in active = true }
+            .onChanged { value in
+                guard let item = overlayUnderCursor else { return }
+                let now = item.clip.placement(at: project.sourceTime(of: item.clip, at: player.time))
+                if pinchBase == nil {
+                    rememberBeforeGesture()
+                    pinchBase = now.scale
+                }
+                let scale = (pinchBase ?? now.scale) * Double(value.magnification)
+                place(item) { $0.scale = clamp(scale, 0.1, 4) }
+            }
+    }
+
+    /// Выбранное наложение, если курсор стоит на нём: иначе правка не была бы видна.
+    private var overlayUnderCursor: Overlay? {
+        guard case .overlay(let id) = selection, let item = project.overlays.first(where: { $0.id == id }),
+              player.time >= item.start, player.time < item.end else { return nil }
+        return item
+    }
+
+    private func startDrag(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
+        if let dragBase { return dragBase }
+        rememberBeforeGesture()
+        dragBase = (x, y)
+        return (x, y)
+    }
+
+    /// Сдвиг и масштаб двумя пальцами — одно действие для отмены.
+    private func rememberBeforeGesture() {
+        guard dragBase == nil, pinchBase == nil else { return }
+        player.player.pause()
+        store.checkpoint()
+    }
+
+    private func place(_ item: Overlay, _ change: (inout Placement) -> Void) {
+        let time = project.sourceTime(of: item.clip, at: player.time)
+        store.update(item.id) {
+            var placement = $0.placement(at: time)
+            change(&placement)
+            $0.setPlacement(placement, at: time)
+        }
     }
 
     private var transport: some View {
@@ -108,7 +176,7 @@ struct EditView: View {
             .accessibilityLabel(player.isPlaying ? "Пауза" : "Играть")
             Text(timeLabel(project.duration)).font(.caption.monospacedDigit())
             Spacer()
-            Button { store.split(at: player.time) } label: { Image(systemName: "scissors") }
+            Button { split() } label: { Image(systemName: "scissors") }
                 .disabled(project.clips.isEmpty)
                 .accessibilityLabel("Разрезать")
             Button(role: .destructive) { deleteSelection() } label: { Image(systemName: "trash") }
@@ -119,10 +187,24 @@ struct EditView: View {
         .font(.title3)
     }
 
+    /// Режется выбранное наложение, без него — основная дорожка.
+    private func split() {
+        if case .overlay(let id) = selection {
+            store.splitOverlay(id, at: player.time)
+        } else {
+            store.split(at: player.time)
+        }
+    }
+
     // MARK: - Добавление
 
     private var addRow: some View {
-        HStack {
+        HStack(spacing: 6) {
+            PhotosPicker(selection: $pickedVideo, matching: .videos, preferredItemEncoding: .current) {
+                if importing { ProgressView() } else { Label("Видео", systemImage: "pip") }
+            }
+            .disabled(importing)
+            .accessibilityLabel("Видео поверх видео")
             Button { addText() } label: { Label("Текст", systemImage: "textformat") }
             Button { choosingMusic = true } label: { Label("Музыка", systemImage: "music.note") }
             if captioning {
@@ -138,6 +220,20 @@ struct EditView: View {
         .font(.caption)
         .buttonStyle(.bordered)
         .disabled(project.clips.isEmpty)
+    }
+
+    private func addOverlay(_ item: PhotosPickerItem) async {
+        importing = true
+        defer { importing = false; pickedVideo = nil }
+        do {
+            guard let movie = try await item.loadTransferable(type: MovieFile.self) else { throw EditorError.noVideo }
+            let overlay = project.makeOverlay(try await movie.makeClip(), at: player.time)
+            store.edit { $0.overlays.append(overlay) }
+            selection = .overlay(overlay.id)
+            if !player.isPlaying { player.seek(overlay.start) }
+        } catch {
+            store.errorMessage = "Видео не добавлено: \(error.localizedDescription)"
+        }
     }
 
     private func addText() {
@@ -181,7 +277,7 @@ struct EditView: View {
 
     private func deleteSelection() {
         switch selection {
-        case .clip(let id): store.delete(id)
+        case .clip(let id), .overlay(let id): store.delete(id)
         case .text(let id): store.edit { $0.texts.removeAll { $0.id == id } }
         case .music(let id): store.edit { $0.music.removeAll { $0.id == id } }
         case nil: return
@@ -195,12 +291,14 @@ struct EditView: View {
     @ViewBuilder private var inspector: some View {
         if case .clip(let id) = selection, let clip = project.clips.first(where: { $0.id == id }) {
             ClipInspector(clip: clip)
+        } else if case .overlay(let id) = selection, let item = project.overlays.first(where: { $0.id == id }) {
+            ClipInspector(clip: item.clip, overlay: item)
         } else if case .text(let id) = selection, let item = project.texts.first(where: { $0.id == id }) {
             TextInspector(item: item, typing: $typing)
         } else if case .music(let id) = selection, let item = project.music.first(where: { $0.id == id }) {
             MusicInspector(item: item)
         } else {
-            Text(project.clips.isEmpty ? "Сначала добавьте видео на странице Cut" : "Выберите клип, текст или музыку на дорожке")
+            Text(project.clips.isEmpty ? "Сначала добавьте видео на странице Cut" : "Выберите клип, наложение, текст или музыку на дорожке")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

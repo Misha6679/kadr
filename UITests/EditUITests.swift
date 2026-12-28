@@ -32,6 +32,29 @@ final class EditUITests: XCTestCase {
         sleep(1)
         shot("10-transition")
 
+        let overlays = app.descendants(matching: .any).matching(identifier: "overlay")
+        XCTAssertEqual(overlays.count, 1)
+        overlays.firstMatch.tap()
+        let right = app.sliders["Вправо"]
+        XCTAssertTrue(right.waitForExistence(timeout: 5))
+        sleep(1)
+        shot("15-overlay")
+        let before = right.value as? String
+        let canvas = app.descendants(matching: .any).matching(identifier: "canvas").firstMatch
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.6)))
+        sleep(1)
+        XCTAssertNotEqual(right.value as? String, before, "наложение двигается пальцем по кадру")
+        shot("16-overlay-moved")
+        app.buttons["Разрезать"].firstMatch.tap()
+        XCTAssertEqual(overlays.count, 2, "режется выбранное наложение")
+        XCTAssertEqual(clips.count, 2)
+        app.buttons["Отменить"].firstMatch.tap()
+        XCTAssertEqual(overlays.count, 1)
+        app.buttons["Переход"].tap()
+        XCTAssertTrue(app.sliders["Появление, с"].waitForExistence(timeout: 5))
+        shot("17-overlay-fade")
+
         app.buttons["Текст"].firstMatch.tap()
         let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))

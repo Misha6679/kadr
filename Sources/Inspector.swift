@@ -11,13 +11,12 @@ struct ClipInspector: View {
     @EnvironmentObject private var store: ProjectStore
     @EnvironmentObject private var player: PlayerModel
     let clip: Clip
+    var overlay: Overlay?   // задано, если клип лежит на дорожке наложений
     @State private var section = Section.motion
 
     private var index: Int { store.project.clips.firstIndex { $0.id == clip.id } ?? 0 }
     /// Время исходника под курсором.
-    private var source: Int64 {
-        clip.sourceTime(at: clamp(player.time - store.project.start(of: index), 0, clip.duration))
-    }
+    private var source: Int64 { store.project.sourceTime(of: clip, at: player.time) }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -29,7 +28,8 @@ struct ClipInspector: View {
                 switch section {
                 case .motion: motion
                 case .tempo: tempo
-                case .transition: transitionPanel
+                case .transition:
+                    if overlay == nil { transitionPanel } else { fades }
                 case .effects: effects
                 case .frame: framing
                 }
@@ -41,7 +41,7 @@ struct ClipInspector: View {
     private var motion: some View {
         VStack {
             keyframeRow
-            placementRow("Масштаб", \.scale, 0.2...4)
+            placementRow("Масштаб", \.scale, 0.1...4)
             placementRow("Вправо", \.x, -1...1)
             placementRow("Вниз", \.y, -1...1)
             placementRow("Поворот", \.rotation, -180...180, format: "%.0f°")
@@ -80,7 +80,7 @@ struct ClipInspector: View {
         guard let key else { return }
         let offset = Int64(Double(key.time - clip.inPoint) / clip.speed)
         player.player.pause()
-        player.seek(store.project.start(of: index) + clamp(offset, 0, clip.duration))
+        player.seek(store.project.start(of: clip.id) + clamp(offset, 0, clip.duration))
     }
 
     private func placementRow(_ title: String, _ key: WritableKeyPath<Placement, Double>, _ range: ClosedRange<Double>,
@@ -145,6 +145,21 @@ struct ClipInspector: View {
         }
     }
 
+    /// У наложения нет соседа, вместо перехода — плавное появление и уход вместе со звуком.
+    private var fades: some View {
+        VStack {
+            fadeRow("Появление, с", \.fadeIn)
+            fadeRow("Уход, с", \.fadeOut)
+        }
+    }
+
+    private func fadeRow(_ title: String, _ key: WritableKeyPath<Overlay, Int64>) -> some View {
+        let current = overlay.map { seconds($0[keyPath: key]) } ?? 0
+        return SliderRow(title: title, value: current, range: 0...2, begin: store.checkpoint) { value in
+            store.updateOverlay(clip.id) { $0[keyPath: key] = ticks(value) }
+        }
+    }
+
     private var effects: some View {
         VStack {
             Picker("Фильтр", selection: Binding(get: { clip.effects.look }, set: { look in
@@ -170,7 +185,7 @@ struct ClipInspector: View {
             })) {
             Text("Заполнить").tag(0)
             Text("Вписать").tag(1)
-            Text("Размытый фон").tag(2)
+            if overlay == nil { Text("Размытый фон").tag(2) }
         }
         .pickerStyle(.segmented)
     }

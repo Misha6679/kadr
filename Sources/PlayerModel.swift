@@ -11,6 +11,7 @@ final class PlayerModel: ObservableObject {
     private var observer: Any?
     private var statusObserver: NSKeyValueObservation?
     private var rebuild: Task<Void, Never>?
+    private var pending: Project?
     private var structure = ""
     private var scrubbing = false
 
@@ -32,40 +33,54 @@ final class PlayerModel: ObservableObject {
         let starts = project.starts
         let clips = project.clips.enumerated().map { "\($1.fileName):\($1.inPoint):\($1.outPoint):\($1.speed):\(starts[$0])" }
         let music = project.music.map { "\($0.fileName):\($0.inPoint):\($0.outPoint):\($0.start)" }
-        return (clips + music).joined(separator: "|")
+        let overlays = project.overlays.map { "\($0.clip.fileName):\($0.clip.inPoint):\($0.clip.outPoint):\($0.clip.speed):\($0.start)" }
+        return [clips, overlays, music].map { $0.joined(separator: "|") }.joined(separator: "/")
     }
 
-    /// Пересобрать предпросмотр. Если дорожки не менялись, воспроизведение не прерывается.
+    /// Обновить предпросмотр. Одновременно идёт одна сборка, следом берётся самое свежее состояние проекта,
+    /// поэтому картинка меняется прямо во время жеста.
     func load(_ project: Project, onError: @escaping (String) -> Void) {
-        rebuild?.cancel()
+        pending = project
+        guard rebuild == nil else { return }
         rebuild = Task {
-            try? await Task.sleep(nanoseconds: 60_000_000)
-            if Task.isCancelled { return }
-            guard !project.clips.isEmpty else {
-                player.replaceCurrentItem(with: nil)
-                structure = ""
-                time = 0
-                return
-            }
-            do {
-                let timeline = try await Timeline.build(project)
-                if Task.isCancelled { return }
-                let key = structureKey(project)
-                if key == structure, let item = player.currentItem {
-                    item.videoComposition = timeline.videoComposition
-                    item.audioMix = timeline.audioMix
-                } else {
-                    let item = AVPlayerItem(asset: timeline.composition)
-                    item.videoComposition = timeline.videoComposition
-                    item.audioMix = timeline.audioMix
-                    item.audioTimePitchAlgorithm = .spectral
-                    player.replaceCurrentItem(with: item)
-                    structure = key
-                    seek(min(time, project.duration))
+            while let next = pending {
+                pending = nil
+                if structureKey(next) != structure {
+                    // Сами дорожки меняем, когда палец остановился: замена ролика на каждом шаге мигает.
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    if pending != nil { continue }
                 }
-            } catch {
-                if !Task.isCancelled { onError(error.localizedDescription) }
+                do {
+                    try await show(next)
+                } catch {
+                    onError(error.localizedDescription)
+                }
             }
+            rebuild = nil
+        }
+    }
+
+    /// Если дорожки не менялись, воспроизведение не прерывается.
+    private func show(_ project: Project) async throws {
+        guard !project.clips.isEmpty else {
+            player.replaceCurrentItem(with: nil)
+            structure = ""
+            time = 0
+            return
+        }
+        let timeline = try await Timeline.build(project)
+        let key = structureKey(project)
+        if key == structure, let item = player.currentItem {
+            item.videoComposition = timeline.videoComposition
+            item.audioMix = timeline.audioMix
+        } else {
+            let item = AVPlayerItem(asset: timeline.composition)
+            item.videoComposition = timeline.videoComposition
+            item.audioMix = timeline.audioMix
+            item.audioTimePitchAlgorithm = .spectral
+            player.replaceCurrentItem(with: item)
+            structure = key
+            seek(min(time, project.duration))
         }
     }
 

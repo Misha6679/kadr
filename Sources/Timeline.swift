@@ -26,29 +26,43 @@ struct Timeline {
         for (index, clip) in project.clips.enumerated() {
             let start = starts[index]
             let lane = index % 2
-            let asset = AVURLAsset(url: clip.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            guard let sourceVideo = try await asset.loadTracks(withMediaType: .video).first else {
-                throw EditorError.noVideo
-            }
-            let (videoRange, transform) = try await sourceVideo.load(.timeRange, .preferredTransform)
-            let wanted = CMTimeRange(start: cmTime(clip.inPoint), end: cmTime(clip.outPoint))
-            let range = wanted.intersection(videoRange)
-            if range.duration > .zero {
-                try insert(range, of: sourceVideo, into: video[lane], at: cmTime(start), speed: clip.speed)
-                if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first {
-                    let audioRange = range.intersection(try await sourceAudio.load(.timeRange))
-                    if audioRange.duration > .zero {
-                        let delay = CMTimeMultiplyByFloat64(audioRange.start - range.start, multiplier: 1 / clip.speed)
-                        try insert(audioRange, of: sourceAudio, into: audio[lane], at: cmTime(start) + delay, speed: clip.speed)
-                    }
-                }
-            }
+            let transform = try await place(clip, until: clip.outPoint, at: start, video[lane], audio[lane])
             let fadeIn = project.transitionLength(at: index)
             let fadeOut = project.transitionLength(at: index + 1)
             setLevels(audioLevels[lane], volume: clip.volume, start: start, end: start + clip.duration,
                       fadeIn: fadeIn, fadeOut: fadeOut)
             layers.append(ClipLayer(trackID: video[lane].trackID, transform: transform, clip: clip, start: start))
         }
+
+        // Каждый ряд наложений — своя пара дорожек. Кладём по возрастанию начала:
+        // вставка в середину дорожки сдвинула бы то, что уже лежит правее.
+        let lanes = project.overlayLanes
+        var overlayTracks: [(video: AVMutableCompositionTrack, audio: AVMutableCompositionTrack, level: AVMutableAudioMixInputParameters)] = []
+        var overlays: [OverlayLayer] = []
+        for index in project.overlays.indices.sorted(by: { project.overlays[$0].start < project.overlays[$1].start }) {
+            let item = project.overlays[index]
+            let end = min(item.end, project.duration)
+            guard end > item.start else { continue }
+            while overlayTracks.count <= lanes[index] {
+                let number = CMPersistentTrackID(overlayTracks.count)
+                let sound = try track(.audio, 2000 + number)
+                let level = AVMutableAudioMixInputParameters(track: sound)
+                overlayTracks.append((try track(.video, 1000 + number), sound, level))
+                levels.append(level)
+            }
+            let target = overlayTracks[lanes[index]]
+            let clip = item.clip
+            // За концом основного видео кадров нет, лишнее отрезаем.
+            let out = end < item.end ? clip.inPoint + Int64(Double(end - item.start) * clip.speed) : clip.outPoint
+            let transform = try await place(clip, until: out, at: item.start, target.video, target.audio)
+            let half = (end - item.start) / 2
+            let fadeIn = min(item.fadeIn, half), fadeOut = min(item.fadeOut, half)
+            setLevels(target.level, volume: clip.volume, start: item.start, end: end, fadeIn: fadeIn, fadeOut: fadeOut)
+            overlays.append(OverlayLayer(
+                layer: ClipLayer(trackID: target.video.trackID, transform: transform, clip: clip, start: item.start),
+                lane: lanes[index], end: end, fadeIn: fadeIn, fadeOut: fadeOut))
+        }
+        overlays.sort { $0.lane < $1.lane }
 
         for (index, item) in project.music.enumerated() {
             let end = min(item.end, project.duration)
@@ -77,15 +91,39 @@ struct Timeline {
             return TextLayer(item: item, image: image)
         }
         return Timeline(composition: composition,
-                        videoComposition: videoComposition(project, layers, texts), audioMix: mix)
+                        videoComposition: videoComposition(project, layers, overlays, texts), audioMix: mix)
+    }
+
+    /// Кладёт картинку и звук клипа на дорожки, возвращает поворот исходника.
+    private static func place(_ clip: Clip, until outPoint: Int64, at start: Int64, _ video: AVMutableCompositionTrack,
+                              _ audio: AVMutableCompositionTrack) async throws -> CGAffineTransform {
+        let asset = AVURLAsset(url: clip.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let sourceVideo = try await asset.loadTracks(withMediaType: .video).first else {
+            throw EditorError.noVideo
+        }
+        let (videoRange, transform) = try await sourceVideo.load(.timeRange, .preferredTransform)
+        let wanted = CMTimeRange(start: cmTime(clip.inPoint), end: cmTime(outPoint))
+        let range = wanted.intersection(videoRange)
+        guard range.duration > .zero else { return transform }
+        try insert(range, of: sourceVideo, into: video, at: cmTime(start), speed: clip.speed)
+        if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first {
+            let audioRange = range.intersection(try await sourceAudio.load(.timeRange))
+            if audioRange.duration > .zero {
+                let delay = CMTimeMultiplyByFloat64(audioRange.start - range.start, multiplier: 1 / clip.speed)
+                try insert(audioRange, of: sourceAudio, into: audio, at: cmTime(start) + delay, speed: clip.speed)
+            }
+        }
+        return transform
     }
 
     private static func insert(_ range: CMTimeRange, of source: AVAssetTrack, into track: AVMutableCompositionTrack,
                                at start: CMTime, speed: Double) throws {
         try track.insertTimeRange(range, of: source, at: start)
         if speed != 1 {
-            track.scaleTimeRange(CMTimeRange(start: start, duration: range.duration),
-                                 toDuration: CMTimeMultiplyByFloat64(range.duration, multiplier: 1 / speed))
+            // Целые тики, как в Clip.duration: иначе соседние клипы одной дорожки перекрылись бы на долю тика.
+            let source = CMTimeConvertScale(range.duration, timescale: CMTimeScale(ticksPerSecond), method: .default).value
+            let target = max(1, Int64((Double(source) / speed).rounded()))
+            track.scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: cmTime(target))
         }
     }
 
@@ -104,7 +142,7 @@ struct Timeline {
         }
     }
 
-    private static func videoComposition(_ project: Project, _ layers: [ClipLayer],
+    private static func videoComposition(_ project: Project, _ layers: [ClipLayer], _ overlays: [OverlayLayer],
                                          _ texts: [TextLayer]) -> AVMutableVideoComposition {
         var instructions: [RenderInstruction] = []
         for (index, layer) in layers.enumerated() {
@@ -113,11 +151,12 @@ struct Timeline {
             let fadeOut = project.transitionLength(at: index + 1)
             if end - fadeOut > layer.start + fadeIn {
                 instructions.append(RenderInstruction(start: layer.start + fadeIn, end: end - fadeOut,
-                                                      layer: layer, next: nil, texts: texts))
+                                                      layer: layer, next: nil, overlays: overlays, texts: texts))
             }
             if fadeOut > 0 {
                 instructions.append(RenderInstruction(start: end - fadeOut, end: end,
-                                                      layer: layer, next: layers[index + 1], texts: texts))
+                                                      layer: layer, next: layers[index + 1],
+                                                      overlays: overlays, texts: texts))
             }
         }
         let result = AVMutableVideoComposition()

@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 final class ProjectStore: ObservableObject {
-    static let minClip = ticksPerSecond / 10
+    nonisolated static let minClip = ticksPerSecond / 10
 
     nonisolated static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -39,7 +39,7 @@ final class ProjectStore: ObservableObject {
         // Пока есть копия непрочитанного проекта, медиафайлы могут быть нужны ей.
         let documents = (try? FileManager.default.contentsOfDirectory(atPath: Self.documents.path)) ?? []
         if documents.contains(where: { $0.hasPrefix("project-broken-") }) { return }
-        let used = Set(project.clips.map(\.fileName) + project.music.map(\.fileName))
+        let used = Set(project.clips.map(\.fileName) + project.overlays.map(\.clip.fileName) + project.music.map(\.fileName))
         let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.mediaDirectory.path)) ?? []
         for file in files where !used.contains(file) {
             try? FileManager.default.removeItem(at: Self.mediaDirectory.appendingPathComponent(file))
@@ -101,9 +101,18 @@ final class ProjectStore: ObservableObject {
         save()
     }
 
-    /// Изменить клип без записи в историю (историю пишет checkpoint).
+    func updateOverlay(_ id: Overlay.ID, _ change: (inout Overlay) -> Void) {
+        guard let index = project.overlays.firstIndex(where: { $0.id == id }) else { return }
+        change(&project.overlays[index])
+        save()
+    }
+
+    /// Изменить клип или клип наложения без записи в историю (историю пишет checkpoint).
     func update(_ id: Clip.ID, _ change: (inout Clip) -> Void) {
-        guard let index = project.clips.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = project.clips.firstIndex(where: { $0.id == id }) else {
+            updateOverlay(id) { change(&$0.clip) }
+            return
+        }
         change(&project.clips[index])
         save()
     }
@@ -111,6 +120,7 @@ final class ProjectStore: ObservableObject {
     func delete(_ id: Clip.ID) {
         checkpoint()
         project.clips.removeAll { $0.id == id }
+        project.overlays.removeAll { $0.id == id }
         save()
     }
 
@@ -125,11 +135,32 @@ final class ProjectStore: ObservableObject {
     }
 
     func split(at time: Int64) {
-        guard let (index, offset) = project.locate(time) else { return }
-        let clip = project.clips[index]
-        let cut = clip.sourceTime(at: offset)
-        guard cut - clip.inPoint >= Self.minClip, clip.outPoint - cut >= Self.minClip else { return }
+        guard let (index, offset) = project.locate(time),
+              let (left, right) = halves(of: project.clips[index], at: offset) else { return }
         checkpoint()
+        project.clips.replaceSubrange(index...index, with: [left, right])
+        save()
+    }
+
+    func splitOverlay(_ id: Overlay.ID, at time: Int64) {
+        guard let index = project.overlays.firstIndex(where: { $0.id == id }) else { return }
+        let item = project.overlays[index]
+        guard time > item.start, time < item.end,
+              let (left, right) = halves(of: item.clip, at: time - item.start) else { return }
+        checkpoint()
+        var first = item, second = item
+        first.clip = left
+        first.fadeOut = 0
+        second.clip = right
+        second.start = first.end
+        second.fadeIn = 0
+        project.overlays.replaceSubrange(index...index, with: [first, second])
+        save()
+    }
+
+    private func halves(of clip: Clip, at offset: Int64) -> (Clip, Clip)? {
+        let cut = clip.sourceTime(at: offset)
+        guard cut - clip.inPoint >= Self.minClip, clip.outPoint - cut >= Self.minClip else { return nil }
         var left = clip
         left.outPoint = cut
         left.markers = clip.markers.filter { $0.time < cut }
@@ -138,7 +169,6 @@ final class ProjectStore: ObservableObject {
         right.inPoint = cut
         right.transition = nil
         right.markers = clip.markers.filter { $0.time >= cut }
-        project.clips.replaceSubrange(index...index, with: [left, right])
-        save()
+        return (left, right)
     }
 }

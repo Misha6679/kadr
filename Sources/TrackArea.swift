@@ -3,11 +3,12 @@ import SwiftUI
 
 enum EditSelection: Equatable {
     case clip(Clip.ID)
+    case overlay(Overlay.ID)
     case text(TextItem.ID)
     case music(MusicItem.ID)
 }
 
-/// Дорожки текста, видео и музыки в общем масштабе времени.
+/// Дорожки текста, наложений, видео и музыки в общем масштабе времени.
 struct TrackArea: View {
     @EnvironmentObject private var store: ProjectStore
     let player: PlayerModel          // без наблюдения: дорожки не перерисовываются на каждом кадре
@@ -21,7 +22,7 @@ struct TrackArea: View {
     private let shortest = ticksPerSecond / 5
 
     private var project: Project { store.project }
-    private var width: CGFloat { max(360, CGFloat(seconds(project.duration) * scale) + 80) }
+    private var width: CGFloat { max(360, CGFloat(seconds(project.contentEnd) * scale) + 80) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -30,6 +31,7 @@ struct TrackArea: View {
                     VStack(alignment: .leading, spacing: 5) {
                         ruler
                         textTrack
+                        if !project.overlays.isEmpty { overlayTrack }
                         videoTrack
                         musicTrack
                     }
@@ -89,6 +91,17 @@ struct TrackArea: View {
         return lane(count: (lanes.max() ?? 0) + 1) {
             ForEach(Array(project.texts.enumerated()), id: \.element.id) { index, item in
                 textBlock(item).offset(x: x(item.start), y: CGFloat(lanes[index]) * (row + 2))
+            }
+        }
+    }
+
+    /// Верхний ряд рисуется поверх нижнего, как и в кадре.
+    private var overlayTrack: some View {
+        let lanes = project.overlayLanes
+        let top = lanes.max() ?? 0
+        return lane(count: top + 1) {
+            ForEach(Array(project.overlays.enumerated()), id: \.element.id) { index, item in
+                overlayBlock(item).offset(x: x(item.start), y: CGFloat(top - lanes[index]) * (row + 2))
             }
         }
     }
@@ -196,6 +209,31 @@ struct TrackArea: View {
                         store.updateMusic(item.id) {
                             $0.outPoint = clamp($0.inPoint + value - $0.start, $0.inPoint + shortest, $0.sourceDuration)
                         }
+                    }
+                }
+            }
+    }
+
+    private func overlayBlock(_ item: Overlay) -> some View {
+        let selected = selection == .overlay(item.id)
+        return ClipTile(clip: item.clip, selected: selected, width: length(item.clip.duration), height: row)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("overlay")
+            .onTapGesture { select(.overlay(item.id), item.start, item.end) }
+            .highPriorityGesture(drag(from: item.start) { value in
+                store.updateOverlay(item.id) { $0.start = clamp(value, 0, max(0, project.duration - shortest)) }
+            }, including: selected ? .all : .subviews)
+            .overlay(alignment: .leading) {
+                if selected {
+                    handle(from: item.start) { value in
+                        store.updateOverlay(item.id) { $0.trimStart(to: value) }
+                    }
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if selected {
+                    handle(from: item.end) { value in
+                        store.updateOverlay(item.id) { $0.trimEnd(to: value) }
                     }
                 }
             }

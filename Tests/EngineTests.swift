@@ -140,6 +140,7 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(project.clips[0].nodes[0].exposure, 1)
         XCTAssertEqual(project.clips[0].speed, 1)
         XCTAssertEqual(project.duration, 600)
+        XCTAssertTrue(project.overlays.isEmpty)
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)), project)
     }
 
@@ -250,6 +251,185 @@ final class EngineTests: XCTestCase {
         XCTAssertLessThan(ending, loud * 0.4, "затухание")
     }
 
+    // MARK: - Наложения
+
+    /// Маленькая копия видео в правой верхней четверти кадра с 0,5 по 1,5 с.
+    private func smallOverlay(_ source: Clip) -> Overlay {
+        var clip = source
+        clip.id = UUID()
+        clip.inPoint = 0
+        clip.outPoint = 600
+        clip.fill = false
+        clip.placement = Placement(scale: 0.5, x: 0.25, y: -0.25)
+        return Overlay(clip: clip, start: 300)
+    }
+
+    func testOverlayDrawsOverMainVideo() async throws {
+        let main = try await MovieFile(url: try await makeVideo(seconds: 2)).makeClip()
+        var project = Project(aspect: .horizontal, clips: [main], overlays: [smallOverlay(main)])
+        // В точке 0.6, 0.1 у основного видео зелёный, а у наложения красный.
+        for time in [Int64(200), 1000] {
+            let outside = sample(try await frame(project, at: time), 0.6, 0.1)
+            XCTAssertGreaterThan(outside.g, outside.r + 50, "вне наложения видно основное видео: \(outside)")
+        }
+        let image = try await frame(project, at: 600)
+        let red = sample(image, 0.6, 0.1)
+        XCTAssertGreaterThan(red.r, red.g + 50, "наложение в правой верхней четверти: \(red)")
+        let corner = sample(image, 0.9, 0.4)
+        XCTAssertEqual(corner.r, corner.g, accuracy: 15, "правый нижний квадрат наложения серый: \(corner)")
+        let below = sample(image, 0.25, 0.75)
+        XCTAssertGreaterThan(below.b, below.r + 50, "вокруг наложения основное видео, а не чёрный: \(below)")
+
+        project.overlays[0].fadeIn = 300
+        let half = sample(try await frame(project, at: 460), 0.6, 0.1)
+        XCTAssertTrue(half.r > 80 && half.r < red.r - 15, "половина появления: \(half)")
+
+        // Второе наложение позже первого лежит выше.
+        var dark = smallOverlay(main)
+        dark.start = 500
+        dark.clip.nodes[0].exposure = -3
+        project.overlays = [dark, smallOverlay(main)]
+        XCTAssertEqual(project.overlayLanes, [1, 0])
+        let top = sample(try await frame(project, at: 600), 0.6, 0.1)
+        XCTAssertLessThan(top.r, red.r - 60, "сверху тёмное: \(top)")
+    }
+
+    func testOverlayDuringTransitionAndCrop() async throws {
+        let main = try await MovieFile(url: try await makeVideo(seconds: 1)).makeClip()
+        var next = main
+        next.id = UUID()
+        next.nodes[0].exposure = -2
+        next.transition = Transition(kind: .dissolve, duration: 300)
+        var project = Project(aspect: .horizontal, clips: [main, next])
+        let plain = sample(try await frame(project, at: 460), 0.25, 0.75)
+        project.overlays = [smallOverlay(main)]
+        let image = try await frame(project, at: 460)
+        XCTAssertEqual(sample(image, 0.25, 0.75).b, plain.b, accuracy: 3, "переход под наложением не меняется")
+        let red = sample(image, 0.6, 0.1)
+        XCTAssertGreaterThan(red.r, red.g + 50, "наложение видно и во время перехода: \(red)")
+
+        // «По форме кадра»: горизонтальное видео в 9:16 обрезается до вертикального окна.
+        project = Project(clips: [main])
+        let base = sample(try await frame(project, at: 400), 0.1, 0.4)
+        var window = smallOverlay(main)
+        window.clip.fill = true
+        window.clip.placement = Placement(scale: 0.5)
+        window.clip.nodes[0].exposure = -3
+        project.overlays = [window]
+        let cropped = try await frame(project, at: 400)
+        XCTAssertEqual(sample(cropped, 0.1, 0.4).r, base.r, accuracy: 5, "за пределами окна основное видео")
+        XCTAssertLessThan(sample(cropped, 0.3, 0.4).r, base.r - 60)
+    }
+
+    func testOverlayTimeline() async throws {
+        let main = try await MovieFile(url: try await makeVideo(seconds: 2)).makeClip()
+        // Встык на одном ряду, в проекте лежат в обратном порядке, у первого дробная скорость.
+        var late = smallOverlay(main)
+        late.clip.outPoint = 300
+        late.start = 700
+        var early = smallOverlay(main)
+        early.clip.outPoint = 901
+        early.clip.speed = 1.5
+        early.start = 99
+        var project = Project(clips: [main], overlays: [late, early])
+        XCTAssertEqual(project.overlayLanes, [0, 0])
+        let timeline = try await Timeline.build(project)
+        let track = try XCTUnwrap(timeline.composition.track(withTrackID: 1000))
+        let targets = track.segments.filter { !$0.isEmpty }.map(\.timeMapping.target)
+        XCTAssertEqual(targets.map { ticks($0.start.seconds) }, [99, 700])
+        XCTAssertEqual(targets.map { ticks($0.duration.seconds) }, [601, 300])
+
+        // Наложение длиннее видео не удлиняет ролик.
+        var long = smallOverlay(main)
+        long.clip.outPoint = 1200
+        long.clip.speed = 0.7
+        long.start = 901
+        project.overlays = [long]
+        XCTAssertGreaterThan(project.contentEnd, project.duration)
+        let cut = try await Timeline.build(project)
+        XCTAssertLessThanOrEqual(ticks(cut.composition.duration.seconds), project.duration)
+
+        // Обрезка краёв: противоположный край остаётся на месте.
+        var clip = main
+        clip.inPoint = 200
+        clip.outPoint = 800
+        clip.speed = 2
+        var item = Overlay(clip: clip, start: 300)
+        item.trimStart(to: 400)
+        XCTAssertEqual([item.start, item.clip.inPoint, item.end], [400, 400, 600])
+        item.trimStart(to: 0)
+        XCTAssertEqual([item.start, item.clip.inPoint, item.end], [200, 0, 600], "не раньше начала файла")
+        item.trimStart(to: 5000)
+        XCTAssertEqual([item.clip.outPoint - item.clip.inPoint, item.end], [ProjectStore.minClip, 600])
+        item.trimEnd(to: 100_000)
+        XCTAssertEqual(item.clip.outPoint, clip.sourceDuration)
+    }
+
+    func testOverlaySoundIsExported() async throws {
+        let main = try await MovieFile(url: try await makeVideo(seconds: 1)).makeClip()
+        let loud = try await MovieFile(url: try await addTone(to: try await makeVideo(seconds: 1))).makeClip()
+        let project = Project(aspect: .horizontal, clips: [main], overlays: [smallOverlay(loud)])
+        let result = try await Exporter().render(project)
+        let length = try await AVURLAsset(url: result).load(.duration).seconds
+        XCTAssertEqual(length, 1, accuracy: 0.1)
+        let before = try await loudness(result, 0.1, 0.4)
+        let during = try await loudness(result, 0.65, 0.95)
+        XCTAssertLessThan(before, 0.01)
+        XCTAssertGreaterThan(during, 0.1)
+    }
+
+    func testStoreOverlays() async throws {
+        let main = try await MovieFile(url: try await makeVideo(seconds: 2)).makeClip()
+        let file = try await makeVideo(seconds: 2)
+        let store = ProjectStore()
+        for old in store.project.clips { store.delete(old.id) }
+        store.add([main])
+        let overlay = store.project.makeOverlay(try await MovieFile(url: file).makeClip(), at: 9000)
+        XCTAssertEqual([overlay.start, overlay.end], [store.project.duration - 600, store.project.duration], "не дальше конца видео")
+        store.edit { $0.overlays = [overlay] }
+        store.update(overlay.id) { $0.volume = 0.5 }
+        XCTAssertEqual(store.project.overlays[0].clip.volume, 0.5)
+
+        store.splitOverlay(overlay.id, at: overlay.start - 10)
+        XCTAssertEqual(store.project.overlays.count, 1, "курсор вне наложения")
+        store.splitOverlay(overlay.id, at: overlay.start + 200)
+        XCTAssertEqual(store.project.overlays.map(\.start), [overlay.start, overlay.start + 200])
+        XCTAssertEqual(store.project.overlays.last?.end, overlay.end)
+        XCTAssertEqual(store.project.clips.count, 1, "основная дорожка не режется")
+
+        let reopened = ProjectStore()
+        XCTAssertEqual(reopened.project, store.project, "наложения должны пережить перезапуск")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "файл наложения не должен считаться лишним")
+
+        store.delete(overlay.id)
+        XCTAssertEqual(store.project.overlays.count, 1)
+        store.undo()
+        XCTAssertEqual(store.project.overlays.count, 2)
+        store.edit { $0.overlays = [] }
+    }
+
+    /// Пока палец двигается без остановки, предпросмотр должен обновляться.
+    func testPreviewFollowsGesture() async throws {
+        let clip = try await MovieFile(url: try await makeVideo(seconds: 1)).makeClip()
+        var project = Project(clips: [clip])
+        let model = PlayerModel()
+        model.load(project) { XCTFail($0) }
+        for _ in 0..<500 where model.player.currentItem == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let item = try XCTUnwrap(model.player.currentItem)
+        var shown = 0.0
+        for step in 1...300 where shown == 0 {
+            project.clips[0].nodes[0].exposure = Double(step) / 300
+            model.load(project) { XCTFail($0) }
+            try await Task.sleep(nanoseconds: 15_000_000)
+            let instruction = item.videoComposition?.instructions.first as? RenderInstruction
+            shown = instruction?.layer.clip.nodes[0].exposure ?? 0
+        }
+        XCTAssertGreaterThan(shown, 0)
+        XCTAssertTrue(model.player.currentItem === item, "цвет не должен заменять сам ролик")
+    }
+
     func testCaptionGrouping() {
         let words: [Captioner.Word] = [
             ("Привет,", 0, 0.4), ("это", 0.4, 0.2), ("новый", 0.6, 0.3), ("ролик.", 0.9, 0.4),
@@ -271,8 +451,13 @@ final class EngineTests: XCTestCase {
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent("Demo song.wav")
         try? FileManager.default.removeItem(at: wav)
         try writeTone(to: wav, seconds: 3)
-        let project = Project(clips: [first, try await MovieFile(url: horizontal).makeClip()],
-                              music: [try await MusicItem.imported(from: wav, at: 600)])
+        let second = try await MovieFile(url: horizontal).makeClip()
+        var project = Project(clips: [first, second], music: [try await MusicItem.imported(from: wav, at: 600)])
+        var small = second
+        small.id = UUID()
+        small.outPoint = 1200
+        small.effects.look = .mono
+        project.overlays = [project.makeOverlay(small, at: 1500)]
         try JSONEncoder().encode(project).write(to: ProjectStore.documents.appendingPathComponent("project.json"))
     }
 
