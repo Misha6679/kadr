@@ -39,13 +39,19 @@ jobs:
           { echo '```'; grep -E 'error:|BUILD FAILED' build.log | sort -u | head -100; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   test:
-    runs-on: macos-26
-    timeout-minutes: 45
+    # Машин arm64 у GitHub часто не хватает. Ветка ci/intel гоняет тесты на Intel: медленнее, но очередь другая.
+    runs-on: ${{ startsWith(github.ref, 'refs/heads/ci/intel') && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 90
     permissions:
       contents: write   # скриншоты и лог кладутся в ветку ci-report
     steps:
       - uses: actions/checkout@v5
-      - run: brew install xcodegen && xcodegen generate
+      - name: Generate project
+        run: |
+          # На Intel brew собирает XcodeGen из исходников 10 минут, берём готовый выпуск.
+          curl -sfLo "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - name: Test in simulator
         run: |
           set -o pipefail
