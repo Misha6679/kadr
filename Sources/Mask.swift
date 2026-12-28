@@ -25,8 +25,8 @@ struct Qualifier: Codable, Equatable {
     /// Диапазон вокруг цвета, взятого пипеткой.
     static func around(red: Double, green: Double, blue: Double) -> Qualifier {
         let high = max(red, green, blue), low = min(red, green, blue), range = high - low
-        let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-        let saturation = high > 0 ? range / high : 0
+        let luma: Double = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        let saturation: Double = high > 0 ? range / high : 0
         var result = Qualifier()
         result.lumaLow = max(0, luma - 0.25)
         result.lumaHigh = min(1, luma + 0.25)
@@ -35,7 +35,14 @@ struct Qualifier: Codable, Equatable {
             result.saturationHigh = 0.12
             return result
         }
-        let sector = high == red ? (green - blue) / range : high == green ? 2 + (blue - red) / range : 4 + (red - green) / range
+        let sector: Double
+        if high == red {
+            sector = (green - blue) / range
+        } else if high == green {
+            sector = 2 + (blue - red) / range
+        } else {
+            sector = 4 + (red - green) / range
+        }
         result.hue = (sector / 6 + 1).truncatingRemainder(dividingBy: 1)
         result.hueWidth = 0.12
         result.saturationLow = max(0.05, saturation - 0.3)
@@ -157,8 +164,9 @@ enum Tracker {
                     try handler.perform([request], on: image)
                 }
                 let rect = current.boundingBox
-                steps.append(Window.Step(time: moment, dx: rect.midX - box.midX, dy: box.midY - rect.midY,
-                                         scale: (rect.width * rect.height / (box.width * box.height)).squareRoot()))
+                let growth: CGFloat = (rect.width * rect.height) / (box.width * box.height)
+                steps.append(Window.Step(time: moment, dx: Double(rect.midX - box.midX), dy: Double(box.midY - rect.midY),
+                                         scale: Double(growth.squareRoot())))
                 done += 1
                 await progress(done / total)
             }

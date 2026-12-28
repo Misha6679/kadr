@@ -41,9 +41,12 @@ struct MaskOverlay: View {
         let angle = shape.rotation * Double.pi / 180
         // Точка формы (-1...1) в долях исходника. Поворот идёт в пикселях, как в ядре window.
         func point(_ x: Double, _ y: Double) -> CGPoint {
-            let px = x * shape.width / 2 * Double(source.width), py = y * shape.height / 2 * Double(source.height)
-            let rx = px * cos(angle) - py * sin(angle), ry = px * sin(angle) + py * cos(angle)
-            return CGPoint(x: shape.x + rx / Double(source.width), y: shape.y + ry / Double(source.height)).applying(place)
+            let width = Double(source.width), height = Double(source.height)
+            let px: Double = x * shape.width / 2 * width
+            let py: Double = y * shape.height / 2 * height
+            let rx: Double = (px * cos(angle) - py * sin(angle)) / width
+            let ry: Double = (px * sin(angle) + py * cos(angle)) / height
+            return CGPoint(x: shape.x + rx, y: shape.y + ry).applying(place)
         }
         return Path { path in
             switch shape.shape {

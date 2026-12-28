@@ -103,7 +103,8 @@ final class EngineTests: XCTestCase {
                 for x in 0..<640 {
                     let dx = x - 100 - frame * 6, dy = y - 130
                     let inside = (0..<100).contains(dx) && (0..<100).contains(dy)
-                    let light = inside ? ((dx / 20 + dy / 20) % 2 == 0 ? 235 : 30) : 100 + (x / 40 + y / 40) % 3 * 8
+                    let cell: Int = inside ? (dx / 20 + dy / 20) % 2 : (x / 40 + y / 40) % 3
+                    let light: Int = inside ? (cell == 0 ? 235 : 30) : 100 + cell * 8
                     let pixel = base + y * stride + x * 4
                     pixel[0] = UInt8(light)
                     pixel[1] = UInt8(light)

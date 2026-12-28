@@ -121,7 +121,9 @@ struct Lut: Codable, Equatable {
     static func apply(_ table: Table, to image: CIImage) -> CIImage {
         var input = image
         if table.low != SIMD3(repeating: 0) || table.high != SIMD3(repeating: 1) {
-            let scale = 1 / (table.high - table.low), shift = -table.low * scale
+            let range: SIMD3<Float> = table.high - table.low
+            let scale = SIMD3<Float>(1 / range.x, 1 / range.y, 1 / range.z)
+            let shift = SIMD3<Float>(-table.low.x * scale.x, -table.low.y * scale.y, -table.low.z * scale.z)
             input = image.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: CGFloat(scale.x), y: 0, z: 0, w: 0),
                 "inputGVector": CIVector(x: 0, y: CGFloat(scale.y), z: 0, w: 0),

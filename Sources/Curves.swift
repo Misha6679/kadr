@@ -25,13 +25,19 @@ struct ToneCurve: Codable, Equatable {
         tangents.append(slopes[slopes.count - 1])
         return { x in
             if x <= p[0].x { return p[0].y + (x - p[0].x) * tangents[0] }
-            if x >= p[p.count - 1].x { return p[p.count - 1].y + (x - p[p.count - 1].x) * tangents[p.count - 1] }
+            if let end = p.last, let slope = tangents.last, x >= end.x { return end.y + (x - end.x) * slope }
             let i = (p.firstIndex { $0.x > x } ?? 1) - 1
             let width = p[i + 1].x - p[i].x
             let t = (x - p[i].x) / width
-            let a = (1 + 2 * t) * (1 - t) * (1 - t), b = t * (1 - t) * (1 - t)
-            let c = t * t * (3 - 2 * t), d = t * t * (t - 1)
-            return a * p[i].y + b * width * tangents[i] + c * p[i + 1].y + d * width * tangents[i + 1]
+            // Эрмитов кубический отрезок между двумя точками.
+            let back: Double = 1 - t
+            let a: Double = (1 + 2 * t) * back * back
+            let b: Double = t * back * back * width
+            let c: Double = t * t * (3 - 2 * t)
+            let d: Double = t * t * (t - 1) * width
+            let left: Double = a * p[i].y + b * tangents[i]
+            let right: Double = c * p[i + 1].y + d * tangents[i + 1]
+            return left + right
         }
     }
 

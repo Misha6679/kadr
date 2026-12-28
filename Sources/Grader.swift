@@ -77,11 +77,11 @@ enum Grader {
         if let shape = mask.window?.at(time) {
             let angle = -shape.rotation * Double.pi / 180
             let kinds: [Window.Shape: Double] = [.ellipse: 0, .rectangle: 1, .gradient: 2]
-            let drawn = window.apply(extent: extent, arguments: [
-                CIVector(x: extent.minX + shape.x * extent.width, y: extent.minY + (1 - shape.y) * extent.height),
-                CIVector(x: max(0.001, shape.width / 2) * extent.width, y: max(0.001, shape.height / 2) * extent.height),
-                CIVector(x: cos(angle), y: sin(angle)), shape.softness, kinds[shape.shape] ?? 0
-            ])
+            let width = Double(extent.width), height = Double(extent.height)
+            let center = CIVector(x: Double(extent.minX) + shape.x * width, y: Double(extent.minY) + (1 - shape.y) * height)
+            let radius = CIVector(x: max(0.001, shape.width / 2) * width, y: max(0.001, shape.height / 2) * height)
+            let axis = CIVector(x: cos(angle), y: sin(angle))
+            let drawn = window.apply(extent: extent, arguments: [center, radius, axis, shape.softness, kinds[shape.shape] ?? 0])
             if let colors = result, let drawn {
                 result = both.apply(extent: extent, arguments: [colors, drawn])
             } else {
@@ -131,9 +131,11 @@ enum Grader {
 
     /// Экспозиция в стопах и баланс белого, который не меняет яркость серого.
     private static func gain(_ node: ColorNode) -> SIMD3<Double> {
-        let balance = SIMD3(exp2(0.35 * node.temperature + 0.12 * node.tint), exp2(-0.24 * node.tint),
-                            exp2(-0.35 * node.temperature + 0.12 * node.tint))
-        let brightness = 0.2126 * balance.x + 0.7152 * balance.y + 0.0722 * balance.z
+        let red: Double = exp2(0.35 * node.temperature + 0.12 * node.tint)
+        let green: Double = exp2(-0.24 * node.tint)
+        let blue: Double = exp2(-0.35 * node.temperature + 0.12 * node.tint)
+        let balance = SIMD3<Double>(red, green, blue)
+        let brightness: Double = 0.2126 * red + 0.7152 * green + 0.0722 * blue
         return balance * (exp2(node.exposure) / brightness)
     }
 

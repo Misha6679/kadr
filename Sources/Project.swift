@@ -34,8 +34,11 @@ struct Wheel: Codable, Equatable {
 
     /// Значения для красного, зелёного и синего. Красный вверху круга, зелёный слева внизу, синий справа внизу.
     func channels(tint: Double, level: Double) -> SIMD3<Double> {
-        let side = 3.0.squareRoot() / 2
-        return SIMD3(y, -side * x - 0.5 * y, side * x - 0.5 * y) * tint + master * level
+        let side: Double = 3.0.squareRoot() / 2
+        let green: Double = -side * x - 0.5 * y
+        let blue: Double = side * x - 0.5 * y
+        let base: Double = master * level
+        return SIMD3<Double>(base + y * tint, base + green * tint, base + blue * tint)
     }
 }
 

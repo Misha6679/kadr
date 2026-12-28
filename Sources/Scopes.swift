@@ -116,7 +116,7 @@ struct ScopePicture {
     static let width = 240
     static let height = 160
     /// Количество пикселей: строка сверху вниз, столбец, канал (красный, зелёный, синий).
-    private(set) var counts = [UInt32](repeating: 0, count: width * height * 3)
+    private(set) var counts = [UInt32](repeating: 0, count: 240 * 160 * 3)
     private(set) var samples = 0
 
     init(_ kind: ScopeKind, _ buffer: CVPixelBuffer) {
@@ -135,14 +135,14 @@ struct ScopePicture {
                 let place = Double(x) / Double(columns)
                 switch kind {
                 case .waveform:
-                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    let luma = Self.luma(r, g, b)
                     for channel in 0..<3 { add(place, luma, channel) }
                 case .parade:
                     add(place / 3, r, 0)
                     add((place + 1) / 3, g, 1)
                     add((place + 2) / 3, b, 2)
                 case .vectorscope:
-                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    let luma = Self.luma(r, g, b)
                     // Круг вписан по высоте: Cb вправо, Cr вверх.
                     let cb = (b - luma) / 1.8556, cr = (r - luma) / 1.5748
                     let across = 0.5 + cb * Double(Self.height) / Double(Self.width)
@@ -157,11 +157,23 @@ struct ScopePicture {
         }
     }
 
+    private static func luma(_ r: Double, _ g: Double, _ b: Double) -> Double {
+        let red: Double = 0.2126 * r
+        let green: Double = 0.7152 * g
+        let blue: Double = 0.0722 * b
+        return red + green + blue
+    }
+
     /// Точка с координатами 0...1, ноль внизу. Без высоты считается столбец гистограммы.
     private mutating func add(_ x: Double, _ y: Double?, _ channel: Int) {
-        let column = min(Self.width - 1, max(0, Int(x * Double(Self.width))))
-        let row = y.map { min(Self.height - 1, max(0, Int((1 - $0) * Double(Self.height - 1) + 0.5))) } ?? 0
-        counts[(row * Self.width + column) * 3 + channel] += 1
+        let column = clamp(Int(x * Double(Self.width)), 0, Self.width - 1)
+        var row = 0
+        if let y {
+            let place: Double = (1 - y) * Double(Self.height - 1) + 0.5
+            row = clamp(Int(place), 0, Self.height - 1)
+        }
+        let index = (row * Self.width + column) * 3 + channel
+        counts[index] += 1
     }
 
     func image(_ kind: ScopeKind) -> CGImage? {
@@ -171,17 +183,22 @@ struct ScopePicture {
             guard top > 0 else { return nil }
             for column in 0..<Self.width {
                 for channel in 0..<3 {
-                    let bar = Int((Double(counts[column * 3 + channel]) / top).squareRoot() * Double(Self.height))
-                    for row in (Self.height - bar)..<Self.height { pixels[(row * Self.width + column) * 4 + channel] = 200 }
+                    let share: Double = Double(counts[column * 3 + channel]) / top
+                    let bar = Int(share.squareRoot() * Double(Self.height))
+                    for row in (Self.height - bar)..<Self.height {
+                        let index = (row * Self.width + column) * 4 + channel
+                        pixels[index] = 200
+                    }
                 }
             }
         } else {
             // Ровный фон из одинаковых пикселей не должен гасить редкие.
-            let gain = 255 * 60 / Double(max(samples, 1)) * Double(Self.width) / 10
+            let gain: Double = 1530 * Double(Self.width) / Double(max(samples, 1))
             for index in 0..<(Self.width * Self.height) {
                 for channel in 0..<3 {
                     let count = Double(counts[index * 3 + channel])
-                    if count > 0 { pixels[index * 4 + channel] = UInt8(min(255, 50 + count * gain)) }
+                    let level: Double = min(255, 50 + count * gain)
+                    if count > 0 { pixels[index * 4 + channel] = UInt8(level) }
                 }
             }
         }

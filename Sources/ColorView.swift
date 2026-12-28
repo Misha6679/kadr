@@ -615,7 +615,10 @@ private struct CurvePad: View {
         .accessibilityValue("Точек: \(curve.points.count)")
     }
 
-    private func spot(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: CGFloat(x) * size, y: (1 - CGFloat(y)) * size) }
+    private func spot(_ x: Double, _ y: Double) -> CGPoint {
+        let side = Double(size)
+        return CGPoint(x: x * side, y: (1 - y) * side)
+    }
 
     private func move(_ drag: DragGesture.Value) {
         var new = curve
@@ -686,9 +689,9 @@ private struct WheelPad: View {
                         base = (value.x, value.y)
                     }
                     guard let base else { return }
-                    var x = base.x + Double(drag.translation.width / radius) / 2
-                    var y = base.y - Double(drag.translation.height / radius) / 2
-                    let length = max(1, (x * x + y * y).squareRoot())
+                    var x: Double = base.x + Double(drag.translation.width / radius) / 2
+                    var y: Double = base.y - Double(drag.translation.height / radius) / 2
+                    let length: Double = max(1, hypot(x, y))
                     x /= length
                     y /= length
                     change(x, y)
