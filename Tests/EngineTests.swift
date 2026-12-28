@@ -159,6 +159,59 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(last.dy, 0, accuracy: 0.05)
     }
 
+    /// Разговор целиком: команды применяются, кадр уходит картинкой, история только растёт, отмена одна на весь ответ.
+    func testChatLoop() async throws {
+        let store = ProjectStore()
+        for old in store.project.clips { store.delete(old.id) }
+        store.edit { $0.overlays = []; $0.texts = []; $0.music = [] }
+        store.add([try await MovieFile(url: try await makeVideo(seconds: 2)).makeClip()])
+        let before = store.project
+        try Keychain.save("sk-ant-test")
+        defer { Keychain.delete() }
+
+        let clip = "c" + EditorCommands.tag(store.project.clips[0].id)
+        func call(_ id: String, _ name: String, _ input: [String: Any]) -> [String: Any] {
+            ["type": "tool_use", "id": id, "name": name, "input": input]
+        }
+        let thinking: [String: Any] = ["type": "thinking", "thinking": "", "signature": "abc"]
+        var answers: [[String: Any]] = [
+            ["stop_reason": "tool_use", "content": [thinking, call("1", "update_clip", ["id": clip, "speed": 2]), call("2", "view_frame", ["time": 0.5])]],
+            ["stop_reason": "tool_use", "content": [call("3", "add_text", ["text": "Hi", "start": 0, "duration": 1]), call("4", "split_clip", ["id": clip, "time": 50])]],
+            ["stop_reason": "end_turn", "content": [["type": "text", "text": "Готово"]]]
+        ]
+        var requests: [[[String: Any]]] = []
+        let chat = ChatModel()
+        chat.client.transport = { request in
+            let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+            requests.append(body?["messages"] as? [[String: Any]] ?? [])
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (try JSONSerialization.data(withJSONObject: answers.removeFirst()), response)
+        }
+        chat.send("Ускорь", model: .opus, mayLook: true, store: store, player: PlayerModel())
+        for _ in 0..<3000 where chat.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+
+        XCTAssertEqual(chat.entries.map(\.kind), [.user, .action, .action, .action, .claude], "\(chat.entries)")
+        XCTAssertEqual(store.project.clips[0].speed, 2)
+        XCTAssertEqual(store.project.texts.map(\.text), ["Hi"])
+        XCTAssertEqual(requests.map(\.count), [1, 3, 5])
+        for (old, new) in zip(requests, requests.dropFirst()) {
+            XCTAssertEqual(NSArray(array: old), NSArray(array: Array(new.prefix(old.count))), "прошлые сообщения не меняются")
+        }
+        let echoed = try XCTUnwrap(requests[1][1]["content"] as? [[String: Any]])
+        XCTAssertEqual(echoed[0]["signature"] as? String, "abc", "размышления возвращаются как есть")
+        let results = try XCTUnwrap(requests[1][2]["content"] as? [[String: Any]])
+        XCTAssertEqual(results.map { $0["tool_use_id"] as? String }, ["1", "2"])
+        let image = try XCTUnwrap((results[1]["content"] as? [[String: Any]])?.first?["source"] as? [String: Any])
+        let picture = try XCTUnwrap(Data(base64Encoded: image["data"] as? String ?? "").flatMap(UIImage.init(data:)))
+        XCTAssertLessThanOrEqual(max(picture.size.width, picture.size.height), 768)
+        let failed = try XCTUnwrap(requests[2][4]["content"] as? [[String: Any]])
+        XCTAssertNil(failed[0]["is_error"])
+        XCTAssertEqual(failed[1]["is_error"] as? Bool, true, "ошибка команды возвращается Claude")
+
+        store.undo()
+        XCTAssertEqual(store.project, before, "весь ответ отменяется одним нажатием")
+    }
+
     // MARK: - Монтаж и экспорт
 
     func testExportMixedClips() async throws {
@@ -487,9 +540,9 @@ final class EngineTests: XCTestCase {
         store.update(overlay.id) { $0.volume = 0.5 }
         XCTAssertEqual(store.project.overlays[0].clip.volume, 0.5)
 
-        store.splitOverlay(overlay.id, at: overlay.start - 10)
+        store.split(overlay.id, at: overlay.start - 10)
         XCTAssertEqual(store.project.overlays.count, 1, "курсор вне наложения")
-        store.splitOverlay(overlay.id, at: overlay.start + 200)
+        store.split(overlay.id, at: overlay.start + 200)
         XCTAssertEqual(store.project.overlays.map(\.start), [overlay.start, overlay.start + 200])
         XCTAssertEqual(store.project.overlays.last?.end, overlay.end)
         XCTAssertEqual(store.project.clips.count, 1, "основная дорожка не режется")

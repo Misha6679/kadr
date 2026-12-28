@@ -298,6 +298,21 @@ struct Clip: Codable, Equatable, Identifiable {
         keyframes.sort { $0.time < $1.time }
     }
 
+    /// Две части клипа по обе стороны разреза. nil, если одна из них вышла бы короче минимума.
+    func halves(at offset: Int64) -> (Clip, Clip)? {
+        let cut = sourceTime(at: offset)
+        guard cut - inPoint >= ProjectStore.minClip, outPoint - cut >= ProjectStore.minClip else { return nil }
+        var left = self
+        left.outPoint = cut
+        left.markers = markers.filter { $0.time < cut }
+        var right = self
+        right.id = UUID()
+        right.inPoint = cut
+        right.transition = nil
+        right.markers = markers.filter { $0.time >= cut }
+        return (left, right)
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, fileName, sourceDuration, inPoint, outPoint, fill, nodes, markers
         case blurredBackground, speed, volume, placement, keyframes, transition, effects
@@ -486,6 +501,31 @@ struct Project: Codable, Equatable {
         } else if let index = overlays.firstIndex(where: { $0.id == id }) {
             change(&overlays[index].clip)
         }
+    }
+
+    /// Режет клип или наложение в точке таймлайна. Возвращает номер новой, правой части.
+    mutating func split(_ id: Clip.ID, at time: Int64) -> Clip.ID? {
+        if let index = clips.firstIndex(where: { $0.id == id }) {
+            guard let (left, right) = clips[index].halves(at: time - start(of: index)) else { return nil }
+            clips.replaceSubrange(index...index, with: [left, right])
+            return right.id
+        }
+        guard let index = overlays.firstIndex(where: { $0.id == id }), time > overlays[index].start, time < overlays[index].end,
+              let (left, right) = overlays[index].clip.halves(at: time - overlays[index].start) else { return nil }
+        var first = overlays[index], second = overlays[index]
+        first.clip = left
+        first.fadeOut = 0
+        second.clip = right
+        second.start = first.end
+        second.fadeIn = 0
+        overlays.replaceSubrange(index...index, with: [first, second])
+        return right.id
+    }
+
+    mutating func setOutput(_ value: Output) {
+        output = value
+        clips = clips.map(matched)
+        for index in overlays.indices { overlays[index].clip = matched(overlays[index].clip) }
     }
 
     /// Переводит ноды CST клипа с ярким источником (HDR, Log) на формат готового видео.

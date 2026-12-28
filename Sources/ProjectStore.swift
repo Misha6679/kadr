@@ -94,9 +94,7 @@ final class ProjectStore: ObservableObject {
     func setOutput(_ output: Output) {
         guard output != project.output else { return }
         checkpoint()
-        project.output = output
-        project.clips = project.clips.map(project.matched)
-        for index in project.overlays.indices { project.overlays[index].clip = project.matched(project.overlays[index].clip) }
+        project.setOutput(output)
         save()
     }
 
@@ -156,40 +154,16 @@ final class ProjectStore: ObservableObject {
     }
 
     func split(at time: Int64) {
-        guard let (index, offset) = project.locate(time),
-              let (left, right) = halves(of: project.clips[index], at: offset) else { return }
-        checkpoint()
-        project.clips.replaceSubrange(index...index, with: [left, right])
-        save()
+        guard let index = project.locate(time)?.index else { return }
+        split(project.clips[index].id, at: time)
     }
 
-    func splitOverlay(_ id: Overlay.ID, at time: Int64) {
-        guard let index = project.overlays.firstIndex(where: { $0.id == id }) else { return }
-        let item = project.overlays[index]
-        guard time > item.start, time < item.end,
-              let (left, right) = halves(of: item.clip, at: time - item.start) else { return }
+    /// Режет клип или наложение. Если резать нечего, история отмены не меняется.
+    func split(_ id: Clip.ID, at time: Int64) {
+        var changed = project
+        guard changed.split(id, at: time) != nil else { return }
         checkpoint()
-        var first = item, second = item
-        first.clip = left
-        first.fadeOut = 0
-        second.clip = right
-        second.start = first.end
-        second.fadeIn = 0
-        project.overlays.replaceSubrange(index...index, with: [first, second])
+        project = changed
         save()
-    }
-
-    private func halves(of clip: Clip, at offset: Int64) -> (Clip, Clip)? {
-        let cut = clip.sourceTime(at: offset)
-        guard cut - clip.inPoint >= Self.minClip, clip.outPoint - cut >= Self.minClip else { return nil }
-        var left = clip
-        left.outPoint = cut
-        left.markers = clip.markers.filter { $0.time < cut }
-        var right = clip
-        right.id = UUID()
-        right.inPoint = cut
-        right.transition = nil
-        right.markers = clip.markers.filter { $0.time >= cut }
-        return (left, right)
     }
 }

@@ -193,7 +193,7 @@ struct EditView: View {
     /// Режется выбранное наложение, без него — основная дорожка.
     private func split() {
         if case .overlay(let id) = selection {
-            store.splitOverlay(id, at: player.time)
+            store.split(id, at: player.time)
         } else {
             store.split(at: player.time)
         }
