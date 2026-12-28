@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Metal toolchain
-        run: xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
+        run: bash ci/metal.sh
       - name: Generate project
         run: |
           # На Intel brew собирает XcodeGen из исходников 10 минут, берём готовый выпуск.
@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Metal toolchain
-        run: xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
+        run: bash ci/metal.sh
       - name: Generate project
         run: |
           curl -sfLo "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
