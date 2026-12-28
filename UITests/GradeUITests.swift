@@ -35,6 +35,19 @@ final class GradeUITests: XCTestCase {
         sleep(2)
         shot("21-wheels")
 
+        app.buttons["Кривые"].tap()
+        let curve = app.descendants(matching: .any)["Кривая"]
+        XCTAssertTrue(curve.waitForExistence(timeout: 5))
+        retry("касание ставит точку кривой") {
+            let start = curve.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.3))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -20)))
+        } until: { curve.value as? String == "Точек: 3" }
+        app.buttons["Скопы"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["scope"].waitForExistence(timeout: 5))
+        sleep(4)
+        shot("25-curves-scope")
+        app.buttons["Скопы"].tap()
+
         app.buttons["Добавить ноду"].tap()
         app.buttons["Параллельная"].tap()
         eventually("параллельная нода") { nodes.count == 2 }

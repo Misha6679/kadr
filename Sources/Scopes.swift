@@ -1,0 +1,238 @@
+import CoreVideo
+import SwiftUI
+
+/// Считает скоп по кадрам, которые компоновщик уже отдал на экран. Работает только пока скоп открыт.
+final class ScopeFeed: @unchecked Sendable {
+    static let shared = ScopeFeed()
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "scopes", qos: .userInitiated)
+    private var kind: ScopeKind?
+    private var publish: ((CGImage?) -> Void)?
+    private var pending: CVPixelBuffer?
+    private var last: CVPixelBuffer?
+    private var busy = false
+
+    func start(_ kind: ScopeKind, publish: @escaping (CGImage?) -> Void) {
+        lock.withLock {
+            self.kind = kind
+            self.publish = publish
+            pending = pending ?? last   // на паузе новых кадров нет, показываем прежний в новом виде
+        }
+        wake()
+    }
+
+    func stop() {
+        lock.withLock {
+            kind = nil
+            publish = nil
+            pending = nil
+            last = nil
+        }
+    }
+
+    func submit(_ buffer: CVPixelBuffer) {
+        let open: Bool = lock.withLock {
+            if kind != nil { pending = buffer }
+            return kind != nil
+        }
+        if open { wake() }
+    }
+
+    private func wake() {
+        let idle: Bool = lock.withLock {
+            if busy || pending == nil { return false }
+            busy = true
+            return true
+        }
+        if idle { queue.async { self.run() } }
+    }
+
+    /// Берёт самый свежий кадр, пропуская те, что пришли за время расчёта: скоп не должен тормозить видео.
+    private func run() {
+        while true {
+            let next: (CVPixelBuffer, ScopeKind, (CGImage?) -> Void)? = lock.withLock {
+                guard let buffer = pending, let kind, let publish else {
+                    busy = false
+                    return nil
+                }
+                pending = nil
+                last = buffer
+                return (buffer, kind, publish)
+            }
+            guard let (buffer, kind, publish) = next else { return }
+            let image = ScopePicture(kind, buffer).image(kind)
+            DispatchQueue.main.async { publish(image) }
+            usleep(50_000)
+        }
+    }
+}
+
+enum ScopeKind: String, CaseIterable, Identifiable {
+    case waveform, parade, vectorscope, histogram
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .waveform: return "Waveform"
+        case .parade: return "Parade"
+        case .vectorscope: return "Вектороскоп"
+        case .histogram: return "Гистограмма"
+        }
+    }
+}
+
+/// Картинка скопа: яркость точки показывает, сколько пикселей кадра туда попало.
+struct ScopePicture {
+    static let width = 240
+    static let height = 160
+    /// Количество пикселей: строка сверху вниз, столбец, канал (красный, зелёный, синий).
+    private(set) var counts = [UInt32](repeating: 0, count: width * height * 3)
+    private(set) var samples = 0
+
+    init(_ kind: ScopeKind, _ buffer: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return }
+        let columns = CVPixelBufferGetWidth(buffer), rows = CVPixelBufferGetHeight(buffer)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        // Примерно 240 на 200 точек кадра: для скопа достаточно и не мешает воспроизведению.
+        let stepX = max(1, columns / Self.width), stepY = max(1, rows / 200)
+        for y in Swift.stride(from: 0, to: rows, by: stepY) {
+            for x in Swift.stride(from: 0, to: columns, by: stepX) {
+                let pixel = base + y * stride + x * 4
+                let b = Double(pixel[0]) / 255, g = Double(pixel[1]) / 255, r = Double(pixel[2]) / 255
+                samples += 1
+                let place = Double(x) / Double(columns)
+                switch kind {
+                case .waveform:
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    for channel in 0..<3 { add(place, luma, channel) }
+                case .parade:
+                    add(place / 3, r, 0)
+                    add((place + 1) / 3, g, 1)
+                    add((place + 2) / 3, b, 2)
+                case .vectorscope:
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    // Круг вписан по высоте: Cb вправо, Cr вверх.
+                    let cb = (b - luma) / 1.8556, cr = (r - luma) / 1.5748
+                    let across = 0.5 + cb * Double(Self.height) / Double(Self.width)
+                    let color = [r, g, b]
+                    for channel in 0..<3 where color[channel] >= max(r, g, b) * 0.5 { add(across, 0.5 + cr, channel) }
+                case .histogram:
+                    add(r, nil, 0)
+                    add(g, nil, 1)
+                    add(b, nil, 2)
+                }
+            }
+        }
+    }
+
+    /// Точка с координатами 0...1, ноль внизу. Без высоты считается столбец гистограммы.
+    private mutating func add(_ x: Double, _ y: Double?, _ channel: Int) {
+        let column = min(Self.width - 1, max(0, Int(x * Double(Self.width))))
+        let row = y.map { min(Self.height - 1, max(0, Int((1 - $0) * Double(Self.height - 1) + 0.5))) } ?? 0
+        counts[(row * Self.width + column) * 3 + channel] += 1
+    }
+
+    func image(_ kind: ScopeKind) -> CGImage? {
+        var pixels = [UInt8](repeating: 0, count: Self.width * Self.height * 4)
+        if kind == .histogram {
+            let top = Double(counts.max() ?? 0)
+            guard top > 0 else { return nil }
+            for column in 0..<Self.width {
+                for channel in 0..<3 {
+                    let bar = Int((Double(counts[column * 3 + channel]) / top).squareRoot() * Double(Self.height))
+                    for row in (Self.height - bar)..<Self.height { pixels[(row * Self.width + column) * 4 + channel] = 200 }
+                }
+            }
+        } else {
+            // Ровный фон из одинаковых пикселей не должен гасить редкие.
+            let gain = 255 * 60 / Double(max(samples, 1)) * Double(Self.width) / 10
+            for index in 0..<(Self.width * Self.height) {
+                for channel in 0..<3 {
+                    let count = Double(counts[index * 3 + channel])
+                    if count > 0 { pixels[index * 4 + channel] = UInt8(min(255, 50 + count * gain)) }
+                }
+            }
+        }
+        for index in 0..<(Self.width * Self.height) { pixels[index * 4 + 3] = 255 }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: Self.width, height: Self.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: Self.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+}
+
+/// Окно скопа. Касание переключает вид.
+struct ScopeView: View {
+    @AppStorage("scope") private var kind = ScopeKind.waveform
+    @State private var image: CGImage?
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black
+            if kind == .vectorscope {
+                // Круг не должен превращаться в овал.
+                picture.aspectRatio(CGFloat(ScopePicture.width) / CGFloat(ScopePicture.height), contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                picture
+            }
+            Menu {
+                Picker("Скоп", selection: $kind) { ForEach(ScopeKind.allCases) { Text($0.title).tag($0) } }
+            } label: {
+                Text(kind.title).font(.caption2).padding(4).background(.black.opacity(0.6), in: Capsule())
+            }
+            .padding(3)
+        }
+        .overlay(Rectangle().stroke(.white.opacity(0.25), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("scope")
+        .onChange(of: kind, initial: true) { _, kind in ScopeFeed.shared.start(kind) { image = $0 } }
+        .onDisappear { ScopeFeed.shared.stop() }
+    }
+
+    private var picture: some View {
+        ZStack {
+            if let image { Image(decorative: image, scale: 1).resizable() }
+            grid
+        }
+    }
+
+    /// Линии 0, 25, 50, 75 и 100% сигнала. У вектороскопа — круг, центр и линия оттенка кожи.
+    private var grid: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            Path { path in
+                switch kind {
+                case .waveform, .parade:
+                    for level in 0...4 {
+                        let y = size.height * CGFloat(level) / 4
+                        path.move(to: CGPoint(x: 0, y: y))
+                        path.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                case .histogram:
+                    for level in 0...4 {
+                        let x = size.width * CGFloat(level) / 4
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: size.height))
+                    }
+                case .vectorscope:
+                    let center = CGPoint(x: size.width / 2, y: size.height / 2), radius = size.height / 2
+                    path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+                    path.move(to: CGPoint(x: center.x - radius, y: center.y))
+                    path.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+                    path.move(to: CGPoint(x: center.x, y: center.y - radius))
+                    path.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+                    // Кожа любого тона лежит около 123 градусов от оси Cb.
+                    let angle = 123 * CGFloat.pi / 180
+                    path.move(to: center)
+                    path.addLine(to: CGPoint(x: center.x + cos(angle) * radius, y: center.y - sin(angle) * radius))
+                }
+            }
+            .stroke(.white.opacity(0.28), lineWidth: 0.7)
+        }
+        .allowsHitTesting(false)
+    }
+}

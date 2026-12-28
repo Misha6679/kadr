@@ -1,10 +1,12 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ColorView: View {
     @EnvironmentObject private var store: ProjectStore
     @EnvironmentObject private var player: PlayerModel
     @State private var selection: Clip.ID?
     @State private var node = 0
+    @State private var scopes = false
     @State private var source = Encoding.video   // кодировка файла выбранного клипа
     @GestureState private var comparing = false
 
@@ -15,7 +17,7 @@ struct ColorView: View {
     var body: some View {
         VStack(spacing: 8) {
             header
-            PlayerSurface(player: player.player).frame(maxWidth: .infinity, maxHeight: .infinity)
+            preview
             scrubber
             strip
             if let clip {
@@ -51,6 +53,14 @@ struct ColorView: View {
             Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!store.canUndo)
                 .accessibilityLabel("Отменить")
+            Button {
+                scopes.toggle()
+                // Скоп считает по кадрам предпросмотра: на паузе просим нарисовать кадр ещё раз.
+                if scopes { player.load(project) { store.errorMessage = $0 } }
+            } label: { Image(systemName: "waveform.path.ecg.rectangle") }
+                .foregroundStyle(scopes ? Color.yellow : .accentColor)
+                .accessibilityLabel("Скопы")
+                .padding(.leading, 12)
             Spacer()
             Text(comparing ? "До" : "Без коррекции")
                 .font(.footnote.weight(.semibold))
@@ -65,6 +75,15 @@ struct ColorView: View {
             Spacer()
             ExportButton()
         }
+    }
+
+    private var preview: some View {
+        let layout = project.aspect == .vertical ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
+        return layout {
+            PlayerSurface(player: player.player)
+            if scopes { ScopeView() }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// Пока палец держит кнопку, коррекции выбранного клипа выключены. Перевод цвета (CST) остаётся.
@@ -232,8 +251,28 @@ struct NodeGraph: View {
 
 struct NodeEditor: View {
     private enum Section: String, CaseIterable, Identifiable {
-        case basic = "Основа", wheels = "Круги", node = "Нода"
+        case basic = "Основа", wheels = "Круги", curves = "Кривые", lut = "LUT", node = "Нода"
         var id: String { rawValue }
+    }
+    private enum Channel: String, CaseIterable, Identifiable {
+        case master = "Общая", red = "Красный", green = "Зелёный", blue = "Синий"
+        var id: String { rawValue }
+        var path: WritableKeyPath<Curves, ToneCurve> {
+            switch self {
+            case .master: return \.master
+            case .red: return \.red
+            case .green: return \.green
+            case .blue: return \.blue
+            }
+        }
+        var color: Color {
+            switch self {
+            case .master: return .white
+            case .red: return .red
+            case .green: return .green
+            case .blue: return .blue
+            }
+        }
     }
     private enum Zone: String, CaseIterable, Identifiable {
         case lift = "Lift", gamma = "Gamma", gain = "Gain", offset = "Offset"
@@ -254,6 +293,8 @@ struct NodeEditor: View {
     let select: (Int) -> Void
     @State private var section = Section.basic
     @State private var zone = Zone.lift
+    @State private var channel = Channel.master
+    @State private var choosingLut = false
 
     private var node: ColorNode { clip.nodes[index] }
 
@@ -269,12 +310,22 @@ struct NodeEditor: View {
                 switch section {
                 case .basic: ScrollView { basic }.contentMargins(.horizontal, 3, for: .scrollContent)
                 case .wheels: wheels
+                case .curves: curves
+                case .lut: lut
                 case .node: ScrollView { settings }.contentMargins(.horizontal, 3, for: .scrollContent)
                 }
             }
         }
         .font(.caption)
         .frame(maxHeight: .infinity, alignment: .top)
+        .fileImporter(isPresented: $choosingLut, allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data, .data]) { result in
+            do {
+                let lut = try Lut.imported(from: result.get())
+                edit { $0.lut = lut }
+            } catch {
+                store.errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func change(_ apply: (inout ColorNode) -> Void) {
@@ -330,6 +381,51 @@ struct NodeEditor: View {
                 }
             }
         }
+    }
+
+    // MARK: Кривые
+
+    private var curves: some View {
+        let path = channel.path
+        let value = node.curves[keyPath: path]
+        return HStack(spacing: 14) {
+            CurvePad(curve: value, color: channel.color, begin: store.checkpoint) { new in
+                change { $0.curves[keyPath: path] = new }
+            }
+            .id(channel)
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("Канал", selection: $channel) { ForEach(Channel.allCases) { Text($0.rawValue).tag($0) } }
+                    .labelsHidden()
+                Text("Касание ставит точку. Уведите её за край, чтобы убрать.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Button("Сбросить кривую") { edit { $0.curves[keyPath: path] = ToneCurve() } }
+                    .disabled(value.isNeutral)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: LUT
+
+    private var lut: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let current = node.lut {
+                Text(current.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                row("Сила", \.strength, 0...1)
+                HStack {
+                    Button("Заменить") { choosingLut = true }
+                    Spacer()
+                    Button("Убрать LUT", role: .destructive) { edit { $0.lut = nil } }
+                }
+            } else {
+                Text("Таблица .cube применяется после остальных правок ноды. Для LUT под Log ставьте ноду до CST или вместо неё.")
+                    .foregroundStyle(.secondary)
+                Button("Выбрать файл .cube") { choosingLut = true }.buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 3)
     }
 
     // MARK: Нода
@@ -392,6 +488,95 @@ struct NodeEditor: View {
             }
             .frame(maxWidth: .infinity)
         }
+    }
+}
+
+/// Поле кривой: касание ставит точку, палец её двигает.
+private struct CurvePad: View {
+    let curve: ToneCurve
+    let color: Color
+    let begin: @MainActor () -> Void
+    let change: @MainActor (ToneCurve) -> Void
+    @State private var held: Int?
+    @GestureState private var dragging = false
+
+    private let size: CGFloat = 158
+
+    var body: some View {
+        let function = curve.function
+        ZStack {
+            Rectangle().fill(.white.opacity(0.06))
+            Path { path in
+                for step in 1..<4 {
+                    let place = size * CGFloat(step) / 4
+                    path.move(to: CGPoint(x: place, y: 0)); path.addLine(to: CGPoint(x: place, y: size))
+                    path.move(to: CGPoint(x: 0, y: place)); path.addLine(to: CGPoint(x: size, y: place))
+                }
+                path.move(to: CGPoint(x: 0, y: size)); path.addLine(to: CGPoint(x: size, y: 0))
+            }
+            .stroke(.white.opacity(0.15), lineWidth: 1)
+            Path { path in
+                for step in 0...80 {
+                    let x = Double(step) / 80
+                    let point = spot(x, clamp(function(x), 0, 1))
+                    if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+            }
+            .stroke(color, lineWidth: 2)
+            ForEach(curve.points.indices, id: \.self) { index in
+                Circle()
+                    .fill(index == held ? Color.yellow : color)
+                    .frame(width: 11, height: 11)
+                    .position(spot(curve.points[index].x, curve.points[index].y))
+            }
+        }
+        .frame(width: size, height: size)
+        .contentShape(Rectangle().inset(by: -10))
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .updating($dragging) { _, active, _ in active = true }
+                .onChanged { drag in move(drag) }
+                .onEnded { drag in finish(drag.location) }
+        )
+        .onChange(of: dragging) { _, active in if !active { held = nil } }
+        .accessibilityElement()
+        .accessibilityLabel("Кривая")
+        .accessibilityValue("Точек: \(curve.points.count)")
+    }
+
+    private func spot(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: CGFloat(x) * size, y: (1 - CGFloat(y)) * size) }
+
+    private func move(_ drag: DragGesture.Value) {
+        var new = curve
+        let index: Int
+        if let held {
+            index = held
+        } else {
+            begin()
+            let start = drag.startLocation
+            let near = curve.points.indices.min { distance(start, $0) < distance(start, $1) }
+            if let near, distance(start, near) < 22 {
+                index = near
+            } else {
+                index = new.insert(x: clamp(Double(start.x / size), 0, 1), y: clamp(Double(1 - start.y / size), 0, 1))
+            }
+            held = index
+        }
+        guard new.points.indices.contains(index) else { return }
+        new.move(index, x: Double(drag.location.x / size), y: Double(1 - drag.location.y / size))
+        change(new)
+    }
+
+    private func finish(_ place: CGPoint) {
+        guard let held, !CGRect(x: 0, y: 0, width: size, height: size).insetBy(dx: -28, dy: -28).contains(place) else { return }
+        var new = curve
+        new.remove(held)
+        change(new)
+    }
+
+    private func distance(_ place: CGPoint, _ index: Int) -> CGFloat {
+        let point = spot(curve.points[index].x, curve.points[index].y)
+        return hypot(point.x - place.x, point.y - place.y)
     }
 }
 

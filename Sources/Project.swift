@@ -70,6 +70,8 @@ struct ColorNode: Codable, Equatable {
     // Этап 3
     var tint: Double = 0          // -1 зеленее ... 1 пурпурнее
     var wheels = Wheels()
+    var curves = Curves()
+    var lut: Lut?
     var cst: CST?                 // если задан, нода только переводит цвет, остальное в ней не действует
     var join = Join.serial
     var enabled = true
@@ -86,7 +88,7 @@ struct ColorNode: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case exposure, contrast, saturation, temperature, tint, wheels, cst, join, enabled, strength
+        case exposure, contrast, saturation, temperature, tint, wheels, curves, lut, cst, join, enabled, strength
     }
 
     func mixed(with other: ColorNode, _ t: Double) -> ColorNode {
@@ -106,6 +108,8 @@ extension ColorNode {
         temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? temperature
         tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? tint
         wheels = try c.decodeIfPresent(Wheels.self, forKey: .wheels) ?? wheels
+        curves = try c.decodeIfPresent(Curves.self, forKey: .curves) ?? curves
+        lut = try c.decodeIfPresent(Lut.self, forKey: .lut)
         cst = try c.decodeIfPresent(CST.self, forKey: .cst)
         join = try c.decodeIfPresent(Join.self, forKey: .join) ?? join
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled

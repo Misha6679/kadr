@@ -118,6 +118,7 @@ final class Compositor: NSObject, AVVideoCompositing {
         }
 
         Self.context.render(image.cropped(to: canvas), to: output, bounds: canvas, colorSpace: Self.outputSpace)
+        ScopeFeed.shared.submit(output)
         request.finish(withComposedVideoFrame: output)
     }
 

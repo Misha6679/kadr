@@ -43,7 +43,9 @@ final class ProjectStore: ObservableObject {
         // Пока есть копия непрочитанного проекта, медиафайлы могут быть нужны ей.
         let documents = (try? FileManager.default.contentsOfDirectory(atPath: Self.documents.path)) ?? []
         if documents.contains(where: { $0.hasPrefix("project-broken-") }) { return }
-        let used = Set(project.clips.map(\.fileName) + project.overlays.map(\.clip.fileName) + project.music.map(\.fileName))
+        let clips = project.clips + project.overlays.map(\.clip)
+        let tables = clips.flatMap(\.nodes).compactMap { $0.lut?.fileName }
+        let used = Set(clips.map(\.fileName) + tables + project.music.map(\.fileName))
         let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.mediaDirectory.path)) ?? []
         for file in files where !used.contains(file) {
             try? FileManager.default.removeItem(at: Self.mediaDirectory.appendingPathComponent(file))

@@ -70,6 +70,8 @@ enum Grader {
                 node.contrast, encoding.curve.middleGray, node.saturation
             ]) ?? image
         }
+        if node.curves != Curves() { image = node.curves.apply(to: image) }
+        if let lut = node.lut { image = lut.apply(to: image) }
         return image
     }
 

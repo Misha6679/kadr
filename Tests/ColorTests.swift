@@ -151,6 +151,96 @@ final class ColorTests: XCTestCase {
         XCTAssertTrue(green.y > 0.5 && green.x < 0.5 && green.z < 0.5, "\(green)")
     }
 
+    func testCurves() {
+        var curve = ToneCurve()
+        XCTAssertEqual(curve.insert(x: 0.5, y: 0.7), 1)
+        XCTAssertEqual(curve.function(0.5), 0.7, accuracy: 1e-9)
+        XCTAssertEqual(curve.function(0), 0, accuracy: 1e-9)
+        var last = -1.0
+        for step in 0...200 {
+            let value = curve.function(Double(step) / 200)
+            XCTAssertGreaterThan(value, last, "кривая без провалов")
+            last = value
+        }
+        curve.move(1, x: 2, y: -1)
+        XCTAssertEqual(curve.points[1], CurvePoint(x: 0.99, y: 0), "точка не обгоняет соседнюю")
+        curve.remove(0)
+        XCTAssertEqual(curve.points.count, 3, "крайние точки остаются")
+
+        var node = ColorNode()
+        node.curves.master.points.insert(CurvePoint(x: 0.5, y: 0.7), at: 1)
+        node.curves.blue.points[1].y = 0.5
+        let colors: [Pixel] = [.zero, Pixel(repeating: 0.5), [0.2, 0.4, 0.8], Pixel(repeating: 1), Pixel(repeating: 1.1)]
+        let master = node.curves.master.function, blue = node.curves.blue.function
+        for (color, value) in zip(colors, run([node], .video, colors)) {
+            check(value, [master(color.x), master(color.y), blue(master(color.z))], "кривые \(color)", 0.002)
+        }
+    }
+
+    func testLut() throws {
+        // Таблица 3x3x3, которая меняет местами красный и синий и гасит зелёный вдвое.
+        var text = "TITLE \"test\"\n# comment\nLUT_3D_SIZE 3\r\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1.0 1.0 1.0\n\n"
+        let steps = [0.0, 0.5, 1.0]
+        for b in steps { for g in steps { for r in steps { text += "\(b) \(g / 2) \(r)\n" } } }
+        let colors: [Pixel] = [[0.1, 0.6, 0.9], [0.25, 0.5, 0.75], .zero, Pixel(repeating: 1)]
+        let table = try Lut.parse(text)
+        for (color, value) in zip(colors, apply(table, colors)) {
+            check(value, [color.z, color.y / 2, color.x], "3D LUT \(color)", 0.002)
+        }
+        // Одномерная: обратная линия, вход от 0 до 2.
+        let line = try Lut.parse("LUT_1D_SIZE 2\nLUT_1D_INPUT_RANGE 0 2\n1 1 1\n0 0 0\n")
+        for (color, value) in zip(colors, apply(line, colors)) {
+            check(value, Pixel(repeating: 1) - color / 2, "1D LUT \(color)", 0.002)
+        }
+        // 65 — обычный размер таблиц из DaVinci Resolve.
+        var big = "LUT_3D_SIZE 65\n"
+        for b in 0..<65 { for g in 0..<65 { for r in 0..<65 { big += "\(Double(r) / 64) \(Double(g) / 64) \(Double(b) / 64)\n" } } }
+        for (color, value) in zip(colors, apply(try Lut.parse(big), colors)) { check(value, color, "LUT 65", 0.002) }
+
+        for broken in ["", "LUT_3D_SIZE 2\n0 0 0\n", "LUT_3D_SIZE 2\n0 0\n", "<html>"] {
+            XCTAssertThrowsError(try Lut.parse(broken), broken)
+        }
+        // Файл проходит через медиатеку проекта и читается обратно.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Swap.cube")
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let lut = try Lut.imported(from: file)
+        XCTAssertEqual(lut.title, "Swap")
+        let value = run([ColorNode(lut: lut)], .video, [colors[0]])[0]
+        check(value, [0.9, 0.3, 0.1], "LUT в ноде", 0.002)
+    }
+
+    func testScopes() throws {
+        var created: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 480, 400, kCVPixelFormatType_32BGRA, nil, &created)
+        let buffer = try XCTUnwrap(created)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
+        // Левая половина серая 25%, правая красная 75%.
+        for y in 0..<400 {
+            for x in 0..<480 {
+                let color: [UInt8] = x < 240 ? [64, 64, 64, 255] : [0, 0, 191, 255]
+                for c in 0..<4 { base[y * CVPixelBufferGetBytesPerRow(buffer) + x * 4 + c] = color[c] }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        func rows(_ kind: ScopeKind, column: Int, channel: Int) -> [Int] {
+            let picture = ScopePicture(kind, buffer)
+            return (0..<ScopePicture.height).filter { picture.counts[($0 * ScopePicture.width + column) * 3 + channel] > 0 }
+        }
+        XCTAssertEqual(rows(.waveform, column: 30, channel: 0), [119], "серый 25% на четверти высоты")
+        XCTAssertEqual(rows(.waveform, column: 200, channel: 0), [134], "яркость красного 0.2126 * 0.75")
+        XCTAssertEqual(rows(.parade, column: 70, channel: 0), [40], "красный канал справа в первой трети")
+        XCTAssertEqual(rows(.parade, column: 150, channel: 1), [159], "зелёного в красном нет")
+        let vector = ScopePicture(.vectorscope, buffer)
+        let center = [79, 80].flatMap { row in [119, 120].map { vector.counts[(row * 240 + $0) * 3] } }
+        XCTAssertGreaterThan(center.reduce(0, +), 1000, "серый в центре")
+        XCTAssertFalse(rows(.vectorscope, column: 106, channel: 0).filter { $0 < 40 }.isEmpty, "красный вверху слева")
+        let histogram = ScopePicture(.histogram, buffer)
+        XCTAssertGreaterThan(histogram.counts[60 * 3 + 1], 1000)
+        XCTAssertGreaterThan(histogram.counts[179 * 3], 1000)
+        for kind in ScopeKind.allCases { XCTAssertNotNil(ScopePicture(kind, buffer).image(kind)) }
+    }
+
     // MARK: - Граф
 
     func testGraphMixing() {
@@ -203,8 +293,16 @@ final class ColorTests: XCTestCase {
         return run([ColorNode(cst: cst)], cst.input, values.map { Pixel(repeating: $0) }).map(\.x)
     }
 
-    /// Прогоняет цвета через граф на GPU во float, без перевода цвета.
     private func run(_ nodes: [ColorNode], _ encoding: Encoding, _ colors: [Pixel]) -> [Pixel] {
+        render(colors) { Grader.apply(nodes, to: $0, encoding: encoding) }
+    }
+
+    private func apply(_ table: Lut.Table, _ colors: [Pixel]) -> [Pixel] {
+        render(colors) { Lut.apply(table, to: $0) }
+    }
+
+    /// Прогоняет цвета через GPU во float, без перевода цвета.
+    private func render(_ colors: [Pixel], _ change: (CIImage) -> CIImage) -> [Pixel] {
         colors.map { color in
             let area = CGRect(x: 0, y: 0, width: 1, height: 1)
             // Чёрный пиксель плюс смещение: точные числа без файлов и перевода цвета.
@@ -212,7 +310,7 @@ final class ColorTests: XCTestCase {
                 "inputBiasVector": CIVector(x: color.x, y: color.y, z: color.z, w: 0)
             ])
             var output = [Float](repeating: -1, count: 4)
-            context.render(Grader.apply(nodes, to: image, encoding: encoding), toBitmap: &output, rowBytes: 16,
+            context.render(change(image), toBitmap: &output, rowBytes: 16,
                            bounds: area, format: .RGBAf, colorSpace: nil)
             return Pixel(Double(output[0]), Double(output[1]), Double(output[2]))
         }

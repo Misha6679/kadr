@@ -41,6 +41,7 @@ enum EditorError: LocalizedError {
     case export(String)
     case speech(String)
     case noAudio
+    case lut(String)
 
     var errorDescription: String? {
         switch self {
@@ -49,6 +50,7 @@ enum EditorError: LocalizedError {
         case .export(let reason): return "Экспорт не удался: \(reason)"
         case .speech(let reason): return "Субтитры не сделаны: \(reason)"
         case .noAudio: return "В файле нет звука."
+        case .lut(let reason): return "LUT не прочитан: \(reason)."
         }
     }
 }
