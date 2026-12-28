@@ -163,9 +163,9 @@ struct NodeGraph: View {
                 menu.padding(.leading, 10)
             }
             .padding(.vertical, 2)
-            .frame(minHeight: 74)
+            .frame(minHeight: 78)
         }
-        .frame(height: 74)
+        .frame(height: 78)
         .scrollBounceBehavior(.basedOnSize)
     }
 
@@ -179,7 +179,7 @@ struct NodeGraph: View {
         VStack(spacing: 4) {
             ForEach(Array(group), id: \.self) { chip($0) }
         }
-        .padding(.horizontal, group.count > 1 ? 5 : 0)
+        .padding(group.count > 1 ? 4 : 0)
         .overlay {
             if group.count > 1 { RoundedRectangle(cornerRadius: 8).stroke(.gray, lineWidth: 1.5) }
         }

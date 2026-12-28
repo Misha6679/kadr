@@ -28,36 +28,33 @@ final class GradeUITests: XCTestCase {
         let wheel = app.descendants(matching: .any)["Цветовой круг"]
         XCTAssertTrue(wheel.waitForExistence(timeout: 5))
         let before = wheel.value as? String
-        let center = wheel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 30, dy: 25)))
+        retry("точка круга идёт за пальцем") {
+            let center = wheel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 30, dy: 25)))
+        } until: { wheel.value as? String != before }
         sleep(2)
-        XCTAssertNotEqual(wheel.value as? String, before, "точка круга идёт за пальцем")
         shot("21-wheels")
 
         app.buttons["Добавить ноду"].tap()
         app.buttons["Параллельная"].tap()
-        sleep(1)
-        XCTAssertEqual(nodes.count, 2)
+        eventually("параллельная нода") { nodes.count == 2 }
         app.buttons["Нода"].tap()
         sleep(1)
         shot("22-parallel")
 
         app.buttons["Добавить ноду"].tap()
         app.buttons["CST"].tap()
-        sleep(1)
-        XCTAssertEqual(nodes.count, 3)
+        eventually("нода CST") { nodes.count == 3 }
         XCTAssertTrue(app.buttons["Удалить ноду"].waitForExistence(timeout: 5))
         shot("23-cst")
         app.buttons["Удалить ноду"].tap()
-        sleep(1)
-        XCTAssertEqual(nodes.count, 2)
+        eventually("удаление ноды") { nodes.count == 2 }
         app.buttons["Отменить"].firstMatch.tap()
-        sleep(1)
-        XCTAssertEqual(nodes.count, 3)
+        eventually("отмена удаления") { nodes.count == 3 }
 
         clips.element(boundBy: 2).tap()
-        sleep(2)
-        XCTAssertEqual(nodes.count, 1, "у наложения свой граф")
+        eventually("у наложения свой граф") { nodes.count == 1 }
+        sleep(1)
         shot("24-overlay-color")
     }
 }

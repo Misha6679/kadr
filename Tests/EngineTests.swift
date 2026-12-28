@@ -78,18 +78,22 @@ final class EngineTests: XCTestCase {
         var clip = try await MovieFile(url: url).makeClip()
         XCTAssertEqual(clip.nodes.count, 2, "CST ставится при импорте")
         XCTAssertEqual(clip.nodes.last?.cst?.input, Encoding(gamut: .rec2020, curve: .hlg))
-        // Серый квадрат записан кодом 128 из 255.
-        let converted = signal(try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300), 0.75, 0.75)
-        XCTAssertEqual(converted.g, 143.6, accuracy: 4, "после CST: \(converted)")
+        let converted = try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300)
         clip.nodes[1].enabled = false
-        let raw = signal(try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300), 0.75, 0.75)
-        XCTAssertEqual(raw.r, 128, accuracy: 3, "без CST: \(raw)")
-        XCTAssertEqual(raw.b, 128, accuracy: 3, "без CST: \(raw)")
-
-        // Для справки в логе: как тот же серый показывает система.
-        let system = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        let picture = try await system.image(at: cmTime(300)).image
-        print("HLG gray: ours \(converted), system in sRGB \(sample(picture, 0.75, 0.75)), \(String(describing: picture.colorSpace?.name))")
+        let raw = try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300)
+        let system = try await AVAssetImageGenerator(asset: AVURLAsset(url: url)).image(at: cmTime(300)).image
+        // Четыре серых квадрата: код в файле и ожидаемый код после CST.
+        let grays: [(x: Double, y: Double, code: Double, expected: Double)] = [
+            (0.25, 0.25, 64, 71.8), (0.75, 0.75, 128, 143.6), (0.75, 0.25, 192, 227.2), (0.25, 0.75, 230, 246.9)
+        ]
+        for gray in grays {
+            let after = signal(converted, gray.x, gray.y), before = signal(raw, gray.x, gray.y)
+            XCTAssertEqual(after.g, gray.expected, accuracy: 4, "после CST")
+            XCTAssertEqual(before.r, gray.code, accuracy: 3, "без CST")
+            XCTAssertEqual(before.b, gray.code, accuracy: 3, "без CST")
+            // Для справки в логе: как тот же серый показывает система.
+            print("HLG \(gray.code): sRGB ours \(sample(converted, gray.x, gray.y).g), system \(sample(system, gray.x, gray.y).g)")
+        }
     }
 
     // MARK: - Монтаж и экспорт
@@ -595,7 +599,9 @@ final class EngineTests: XCTestCase {
         CVPixelBufferLockBaseAddress(buffer, [])
         let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
-        let colors: [[UInt8]] = [[40, 40, 200, 255], [40, 180, 40, 255], [200, 60, 40, 255], [128, 128, 128, 255]]
+        let colors: [[UInt8]] = hlg
+            ? [64, 192, 230, 128].map { [$0, $0, $0, 255] }
+            : [[40, 40, 200, 255], [40, 180, 40, 255], [200, 60, 40, 255], [128, 128, 128, 255]]
         for y in 0..<height {
             for x in 0..<width {
                 let color = colors[(y < height / 2 ? 0 : 2) + (x < width / 2 ? 0 : 1)]

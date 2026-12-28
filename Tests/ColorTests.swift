@@ -205,14 +205,16 @@ final class ColorTests: XCTestCase {
 
     /// Прогоняет цвета через граф на GPU во float, без перевода цвета.
     private func run(_ nodes: [ColorNode], _ encoding: Encoding, _ colors: [Pixel]) -> [Pixel] {
-        let floats = colors.flatMap { [Float($0.x), Float($0.y), Float($0.z), 1] }
-        let row = colors.count * 16
-        let size = CGSize(width: colors.count, height: 1)
-        let image = CIImage(bitmapData: floats.withUnsafeBytes { Data($0) }, bytesPerRow: row, size: size,
-                            format: .RGBAf, colorSpace: nil)
-        var output = [Float](repeating: 0, count: colors.count * 4)
-        context.render(Grader.apply(nodes, to: image, encoding: encoding), toBitmap: &output, rowBytes: row,
-                       bounds: CGRect(origin: .zero, size: size), format: .RGBAf, colorSpace: nil)
-        return colors.indices.map { Pixel(Double(output[$0 * 4]), Double(output[$0 * 4 + 1]), Double(output[$0 * 4 + 2])) }
+        colors.map { color in
+            let area = CGRect(x: 0, y: 0, width: 1, height: 1)
+            // Чёрный пиксель плюс смещение: точные числа без файлов и перевода цвета.
+            let image = CIImage(color: .black).cropped(to: area).applyingFilter("CIColorMatrix", parameters: [
+                "inputBiasVector": CIVector(x: color.x, y: color.y, z: color.z, w: 0)
+            ])
+            var output = [Float](repeating: -1, count: 4)
+            context.render(Grader.apply(nodes, to: image, encoding: encoding), toBitmap: &output, rowBytes: 16,
+                           bounds: area, format: .RGBAf, colorSpace: nil)
+            return Pixel(Double(output[0]), Double(output[1]), Double(output[2]))
+        }
     }
 }

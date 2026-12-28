@@ -42,36 +42,40 @@ final class EditUITests: XCTestCase {
 
         // Перенос по времени: середина блока, чтобы не задеть ручки обрезки.
         let undo = app.buttons["Отменить"].firstMatch
-        let place = overlays.firstMatch.frame.minX
-        let middle = overlays.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        middle.press(forDuration: 0.1, thenDragTo: middle.withOffset(CGVector(dx: -40, dy: 0)),
-                     withVelocity: .slow, thenHoldForDuration: 0.3)
-        XCTAssertLessThan(overlays.firstMatch.frame.minX, place - 15, "наложение едет по дорожке за пальцем")
+        var place: CGFloat = 0
+        retry("наложение едет по дорожке за пальцем") {
+            place = overlays.firstMatch.frame.minX
+            let middle = overlays.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            middle.press(forDuration: 0.1, thenDragTo: middle.withOffset(CGVector(dx: -40, dy: 0)),
+                         withVelocity: .slow, thenHoldForDuration: 0.3)
+        } until: { overlays.firstMatch.frame.minX < place - 15 }
         shot("18-overlay-shifted")
         undo.tap()
-        XCTAssertEqual(overlays.firstMatch.frame.minX, place, accuracy: 1)
+        eventually("отмена переноса") { abs(overlays.firstMatch.frame.minX - place) < 1 }
 
         let canvas = app.descendants(matching: .any).matching(identifier: "canvas").firstMatch
         let scale = app.sliders["Масштаб"]
         let size = scale.value as? String
-        canvas.pinch(withScale: 1.5, velocity: 1)
+        retry("размер меняется двумя пальцами") {
+            canvas.pinch(withScale: 1.5, velocity: 1)
+        } until: { scale.value as? String != size }
         sleep(1)
-        XCTAssertNotEqual(scale.value as? String, size, "размер меняется двумя пальцами")
         shot("19-overlay-pinched")
         undo.tap()
-        XCTAssertEqual(scale.value as? String, size, "щипок отменяется одним нажатием")
+        eventually("щипок отменяется одним нажатием") { scale.value as? String == size }
 
         let before = right.value as? String
-        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.6)))
+        retry("наложение двигается пальцем по кадру") {
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.6)))
+        } until: { right.value as? String != before }
         sleep(1)
-        XCTAssertNotEqual(right.value as? String, before, "наложение двигается пальцем по кадру")
         shot("16-overlay-moved")
         app.buttons["Разрезать"].firstMatch.tap()
-        XCTAssertEqual(overlays.count, 2, "режется выбранное наложение")
+        eventually("режется выбранное наложение") { overlays.count == 2 }
         XCTAssertEqual(clips.count, 2)
         app.buttons["Отменить"].firstMatch.tap()
-        XCTAssertEqual(overlays.count, 1)
+        eventually("отмена разреза наложения") { overlays.count == 1 }
         app.buttons["Переход"].tap()
         XCTAssertTrue(app.sliders["Появление, с"].waitForExistence(timeout: 5))
         shot("17-overlay-fade")

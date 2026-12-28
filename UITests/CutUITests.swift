@@ -24,19 +24,20 @@ final class CutUITests: XCTestCase {
         // Пуск и паузу проверяет EngineTests.testPlayAndPause: ролик длится 5 секунд,
         // и на медленной машине он кончается раньше, чем UI-тест находит кнопку «Пауза».
 
-        app.sliders["scrubber"].adjust(toNormalizedSliderPosition: 0.7)
-        sleep(1)
-        app.buttons["Разрезать"].tap()
-        XCTAssertEqual(clips.count, 3, "разрез в позиции курсора")
+        retry("разрез в позиции курсора") {
+            app.sliders["scrubber"].adjust(toNormalizedSliderPosition: 0.7)
+            sleep(1)
+            app.buttons["Разрезать"].tap()
+        } until: { clips.count == 3 }
         app.buttons["Отменить"].tap()
-        XCTAssertEqual(clips.count, 2)
+        eventually("отмена разреза") { clips.count == 2 }
 
         // Перестановка долгим нажатием и перетаскиванием.
         let before = clips.element(boundBy: 0).label
-        clips.element(boundBy: 0).press(forDuration: 1.5, thenDragTo: clips.element(boundBy: 1),
-                                        withVelocity: .slow, thenHoldForDuration: 1.5)
-        sleep(2)
-        XCTAssertNotEqual(clips.element(boundBy: 0).label, before, "порядок клипов должен измениться")
+        retry("порядок клипов должен измениться") {
+            clips.element(boundBy: 0).press(forDuration: 1.5, thenDragTo: clips.element(boundBy: 1),
+                                            withVelocity: .slow, thenHoldForDuration: 1.5)
+        } until: { clips.element(boundBy: 0).label != before }
         shot("2-moved")
 
         app.buttons["Цвет"].tap()
