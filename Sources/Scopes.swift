@@ -11,6 +11,35 @@ final class ScopeFeed: @unchecked Sendable {
     private var pending: CVPixelBuffer?
     private var last: CVPixelBuffer?
     private var busy = false
+    private var keeps = false
+
+    /// Пипетке нужен последний кадр, даже если скоп закрыт.
+    func keepFrames(_ value: Bool) {
+        lock.withLock {
+            keeps = value
+            if !value, kind == nil { last = nil }
+        }
+    }
+
+    /// Средний цвет вокруг точки последнего кадра. Координаты в долях, от левого верхнего угла.
+    func color(x: Double, y: Double) -> SIMD3<Double>? {
+        guard let buffer = lock.withLock({ last }) else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        var sum = SIMD3<Double>.zero
+        for dy in -4...4 {
+            for dx in -4...4 {
+                let column = min(width - 1, max(0, Int(x * Double(width)) + dx))
+                let row = min(height - 1, max(0, Int(y * Double(height)) + dy))
+                let pixel = base + row * stride + column * 4
+                sum += SIMD3(Double(pixel[2]), Double(pixel[1]), Double(pixel[0]))
+            }
+        }
+        return sum / (81 * 255)
+    }
 
     func start(_ kind: ScopeKind, publish: @escaping (CGImage?) -> Void) {
         lock.withLock {
@@ -26,12 +55,13 @@ final class ScopeFeed: @unchecked Sendable {
             kind = nil
             publish = nil
             pending = nil
-            last = nil
+            if !keeps { last = nil }
         }
     }
 
     func submit(_ buffer: CVPixelBuffer) {
         let open: Bool = lock.withLock {
+            if keeps { last = buffer }
             if kind != nil { pending = buffer }
             return kind != nil
         }

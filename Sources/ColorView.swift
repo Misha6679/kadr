@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,6 +8,10 @@ struct ColorView: View {
     @State private var selection: Clip.ID?
     @State private var node = 0
     @State private var scopes = false
+    @State private var section = NodeSection.basic
+    @State private var picking = false
+    @State private var matte = false
+    @State private var sourceSize = CGSize.zero
     @State private var source = Encoding.video   // кодировка файла выбранного клипа
     @GestureState private var comparing = false
 
@@ -22,7 +27,8 @@ struct ColorView: View {
             strip
             if let clip {
                 NodeGraph(nodes: clip.nodes, selection: $node, add: { add($0, to: clip) })
-                NodeEditor(clip: clip, index: min(node, clip.nodes.count - 1), select: { node = $0 })
+                NodeEditor(player: player, clip: clip, index: min(node, clip.nodes.count - 1), section: $section,
+                           picking: $picking, matte: $matte, select: { node = $0 })
                     .frame(height: 206)
             } else {
                 Text("Сначала добавьте видео на странице Cut")
@@ -38,6 +44,22 @@ struct ColorView: View {
         .task(id: clip?.fileName) {
             guard let clip else { return }
             source = (try? await Encoding.of(clip.url)) ?? .video
+            guard let track = try? await AVURLAsset(url: clip.url).loadTracks(withMediaType: .video).first,
+                  let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) else { return }
+            let turned = CGRect(origin: .zero, size: size).applying(transform)
+            sourceSize = CGSize(width: abs(turned.width), height: abs(turned.height))
+        }
+        .onChange(of: "\(node) \(section.rawValue) \(selection?.uuidString ?? "")") { _, _ in
+            picking = false
+            matte = false
+        }
+        .onChange(of: [comparing, picking, matte]) { _, _ in refresh() }
+        .onDisappear {
+            guard player.adjust != nil else { return }
+            picking = false
+            matte = false
+            player.adjust = nil
+            player.load(project) { store.errorMessage = $0 }
         }
     }
 
@@ -56,7 +78,7 @@ struct ColorView: View {
             Button {
                 scopes.toggle()
                 // Скоп считает по кадрам предпросмотра: на паузе просим нарисовать кадр ещё раз.
-                if scopes { player.load(project) { store.errorMessage = $0 } }
+                if scopes { refresh() }
             } label: { Image(systemName: "waveform.path.ecg.rectangle") }
                 .foregroundStyle(scopes ? Color.yellow : .accentColor)
                 .accessibilityLabel("Скопы")
@@ -69,7 +91,6 @@ struct ColorView: View {
                 .background(comparing ? Color.yellow.opacity(0.35) : .white.opacity(0.1), in: Capsule())
                 .contentShape(Capsule())
                 .gesture(DragGesture(minimumDistance: 0).updating($comparing) { _, active, _ in active = true })
-                .onChange(of: comparing) { _, active in compare(active) }
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint("Удерживайте, чтобы увидеть клип без коррекции")
             Spacer()
@@ -81,22 +102,63 @@ struct ColorView: View {
         let layout = project.aspect == .vertical ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
         return layout {
             PlayerSurface(player: player.player)
+                .overlay { tools }
             if scopes { ScopeView() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Пока палец держит кнопку, коррекции выбранного клипа выключены. Перевод цвета (CST) остаётся.
-    private func compare(_ active: Bool) {
-        var shown = project
-        if active, let selection {
-            func plain(_ clip: inout Clip) {
-                for index in clip.nodes.indices where clip.nodes[index].cst == nil { clip.nodes[index].enabled = false }
+    /// Форма маски или пипетка поверх картинки.
+    @ViewBuilder private var tools: some View {
+        if let clip, section == .mask, node < clip.nodes.count {
+            if picking {
+                GeometryReader { geometry in
+                    let frame = AVMakeRect(aspectRatio: project.aspect.renderSize, insideRect: CGRect(origin: .zero, size: geometry.size))
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { place in
+                            pick(Double((place.x - frame.minX) / frame.width), Double((place.y - frame.minY) / frame.height), clip)
+                        }
+                }
+                .accessibilityElement()
+                .accessibilityLabel("Выбор цвета")
+            } else if let window = clip.nodes[node].mask.window, sourceSize != .zero {
+                MaskOverlay(clip: clip, index: node, window: window, source: sourceSize)
             }
-            if let index = shown.clips.firstIndex(where: { $0.id == selection }) { plain(&shown.clips[index]) }
-            if let index = shown.overlays.firstIndex(where: { $0.id == selection }) { plain(&shown.overlays[index].clip) }
         }
-        player.load(shown) { store.errorMessage = $0 }
+    }
+
+    private func pick(_ x: Double, _ y: Double, _ clip: Clip) {
+        guard (0...1).contains(x), (0...1).contains(y), let color = ScopeFeed.shared.color(x: x, y: y) else { return }
+        store.checkpoint()
+        store.update(clip.id) { $0.nodes[node].mask.qualifier = .around(red: color.x, green: color.y, blue: color.z) }
+        picking = false
+        matte = true   // сразу видно, что выбралось
+    }
+
+    /// Показывает клип «до» (коррекции выключены, перевод цвета остаётся), вход ноды для пипетки или её маску.
+    private func refresh() {
+        ScopeFeed.shared.keepFrames(picking)
+        if let selection, comparing || picking || matte {
+            let before = comparing, input = picking, chosen = node
+            player.adjust = { project in
+                var shown = project
+                shown.update(selection) { clip in
+                    if before {
+                        for index in clip.nodes.indices where clip.nodes[index].cst == nil { clip.nodes[index].enabled = false }
+                    } else if input {
+                        for index in clip.nodes.indices where index >= chosen { clip.nodes[index].enabled = false }
+                        clip.effects = Effects()
+                    } else if clip.nodes.indices.contains(chosen) {
+                        clip.nodes[chosen].showsMask = true
+                    }
+                }
+                return shown
+            }
+        } else {
+            player.adjust = nil
+        }
+        player.load(project) { store.errorMessage = $0 }
     }
 
     private var scrubber: some View {
@@ -249,11 +311,12 @@ struct NodeGraph: View {
 
 // MARK: - Настройки ноды
 
+enum NodeSection: String, CaseIterable, Identifiable {
+    case basic = "Основа", wheels = "Круги", curves = "Кривые", lut = "LUT", mask = "Маска", node = "Нода"
+    var id: String { rawValue }
+}
+
 struct NodeEditor: View {
-    private enum Section: String, CaseIterable, Identifiable {
-        case basic = "Основа", wheels = "Круги", curves = "Кривые", lut = "LUT", node = "Нода"
-        var id: String { rawValue }
-    }
     private enum Channel: String, CaseIterable, Identifiable {
         case master = "Общая", red = "Красный", green = "Зелёный", blue = "Синий"
         var id: String { rawValue }
@@ -288,10 +351,13 @@ struct NodeEditor: View {
     }
 
     @EnvironmentObject private var store: ProjectStore
+    let player: PlayerModel   // без наблюдения
     let clip: Clip
     let index: Int
+    @Binding var section: NodeSection
+    @Binding var picking: Bool
+    @Binding var matte: Bool
     let select: (Int) -> Void
-    @State private var section = Section.basic
     @State private var zone = Zone.lift
     @State private var channel = Channel.master
     @State private var choosingLut = false
@@ -304,7 +370,7 @@ struct NodeEditor: View {
                 ScrollView { transform(cst) }
             } else {
                 Picker("Раздел", selection: $section) {
-                    ForEach(Section.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(NodeSection.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 switch section {
@@ -312,6 +378,11 @@ struct NodeEditor: View {
                 case .wheels: wheels
                 case .curves: curves
                 case .lut: lut
+                case .mask:
+                    ScrollView {
+                        MaskEditor(player: player, clip: clip, index: index, picking: $picking, matte: $matte)
+                    }
+                    .contentMargins(.horizontal, 3, for: .scrollContent)
                 case .node: ScrollView { settings }.contentMargins(.horizontal, 3, for: .scrollContent)
                 }
             }

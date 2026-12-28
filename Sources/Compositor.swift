@@ -145,10 +145,11 @@ final class Compositor: NSObject, AVVideoCompositing {
         var nodes = layer.clip.nodes
         if effects.look != .none { nodes.append(ColorNode().mixed(with: effects.look.node, effects.lookAmount)) }
         // Граф работает с сигналом файла, поэтому Core Image не должен переводить цвет сам. Дальше — линейный свет.
-        let signal = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
-        let graded = Grader.apply(nodes, to: signal, encoding: layer.encoding)
+        let signal = orient(CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()]), with: layer.transform)
+        let graded = Grader.apply(nodes, to: signal, encoding: layer.encoding,
+                                  time: layer.clip.sourceTime(at: time - layer.start))
         let image = graded.matchedToWorkingSpace(from: Self.outputSpace) ?? graded
-        return apply(effects, to: orient(image, with: layer.transform), time: time)
+        return apply(effects, to: image, time: time)
     }
 
     /// Размер, место, поворот и видимость клипа в кадре. Вокруг картинки остаётся прозрачность.

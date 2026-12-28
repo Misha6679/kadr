@@ -12,6 +12,11 @@ enum Grader {
     private static let balance = kernel("balance")
     private static let primary = kernel("primary")
     private static let contribute = kernel("contribute")
+    private static let contributeMasked = kernel("contributeMasked")
+    private static let qualify = kernel("qualify")
+    private static let window = kernel("window")
+    private static let both = kernel("both")
+    private static let invert = kernel("invert")
 
     private static func kernel(_ name: String) -> CIColorKernel {
         do {
@@ -21,7 +26,8 @@ enum Grader {
         }
     }
 
-    static func apply(_ nodes: [ColorNode], to source: CIImage, encoding start: Encoding) -> CIImage {
+    /// time — время исходного файла, нужно маскам со слежением.
+    static func apply(_ nodes: [ColorNode], to source: CIImage, encoding start: Encoding, time: Int64 = 0) -> CIImage {
         var image = source
         var encoding = start
         for group in nodes.groups {
@@ -32,21 +38,58 @@ enum Grader {
                 let first = index == group.lowerBound
                 // Нейтральный слой пропускать нельзя: он закрывает собой то, что под ним.
                 if node.isNeutral && (first || node.join == .parallel) { continue }
+                let mask = node.cst == nil ? self.mask(node.mask, input, time) : nil
+                if node.showsMask, let mask { return mask }
                 let output = render(node, input, inputEncoding)
                 if let cst = node.cst, first {
                     image = output
                     encoding = cst.output
                 } else {
                     let reference = !first && node.join == .layer ? image : input
-                    image = add(output, over: image, reference: reference, strength: node.strength)
+                    image = add(output, over: image, reference: reference, mask: mask, strength: node.strength)
                 }
             }
         }
         return image
     }
 
-    private static func add(_ node: CIImage, over sum: CIImage, reference: CIImage, strength: Double) -> CIImage {
-        contribute.apply(extent: sum.extent, arguments: [sum, node, reference, strength]) ?? sum
+    private static func add(_ node: CIImage, over sum: CIImage, reference: CIImage, mask: CIImage?, strength: Double) -> CIImage {
+        if let mask {
+            return contributeMasked.apply(extent: sum.extent, arguments: [sum, node, reference, mask, strength]) ?? sum
+        }
+        return contribute.apply(extent: sum.extent, arguments: [sum, node, reference, strength]) ?? sum
+    }
+
+    /// Маска ноды по её входу. nil — нода действует на весь кадр.
+    private static func mask(_ mask: Mask, _ input: CIImage, _ time: Int64) -> CIImage? {
+        if mask.isEmpty { return nil }
+        let extent = input.extent
+        var result: CIImage?
+        if let q = mask.qualifier {
+            result = qualify.apply(extent: extent, arguments: [
+                input, CIVector(x: q.hue, y: q.hueWidth / 2), CIVector(x: q.saturationLow, y: q.saturationHigh),
+                CIVector(x: q.lumaLow, y: q.lumaHigh), q.softness
+            ])
+            if q.blur > 0 {
+                result = result?.clampedToExtent().applyingGaussianBlur(sigma: q.blur * extent.width * 0.01).cropped(to: extent)
+            }
+        }
+        if let shape = mask.window?.at(time) {
+            let angle = -shape.rotation * Double.pi / 180
+            let kinds: [Window.Shape: Double] = [.ellipse: 0, .rectangle: 1, .gradient: 2]
+            let drawn = window.apply(extent: extent, arguments: [
+                CIVector(x: extent.minX + shape.x * extent.width, y: extent.minY + (1 - shape.y) * extent.height),
+                CIVector(x: max(0.001, shape.width / 2) * extent.width, y: max(0.001, shape.height / 2) * extent.height),
+                CIVector(x: cos(angle), y: sin(angle)), shape.softness, kinds[shape.shape] ?? 0
+            ])
+            if let colors = result, let drawn {
+                result = both.apply(extent: extent, arguments: [colors, drawn])
+            } else {
+                result = drawn
+            }
+        }
+        if mask.inverted, let ready = result { result = invert.apply(extent: extent, arguments: [ready]) }
+        return result
     }
 
     private static func render(_ node: ColorNode, _ input: CIImage, _ encoding: Encoding) -> CIImage {

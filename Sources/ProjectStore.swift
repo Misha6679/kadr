@@ -125,11 +125,7 @@ final class ProjectStore: ObservableObject {
 
     /// Изменить клип или клип наложения без записи в историю (историю пишет checkpoint).
     func update(_ id: Clip.ID, _ change: (inout Clip) -> Void) {
-        guard let index = project.clips.firstIndex(where: { $0.id == id }) else {
-            updateOverlay(id) { change(&$0.clip) }
-            return
-        }
-        change(&project.clips[index])
+        project.update(id, change)
         save()
     }
 

@@ -12,6 +12,8 @@ final class PlayerModel: ObservableObject {
     private var statusObserver: NSKeyValueObservation?
     private var rebuild: Task<Void, Never>?
     private var pending: Project?
+    /// Страница Color на время показывает проект иначе: без коррекции, маску ноды или её вход.
+    var adjust: ((Project) -> Project)?
     private var structure = ""
     private var scrubbing = false
 
@@ -40,7 +42,7 @@ final class PlayerModel: ObservableObject {
     /// Обновить предпросмотр. Одновременно идёт одна сборка, следом берётся самое свежее состояние проекта,
     /// поэтому картинка меняется прямо во время жеста.
     func load(_ project: Project, onError: @escaping (String) -> Void) {
-        pending = project
+        pending = adjust?(project) ?? project
         guard rebuild == nil else { return }
         rebuild = Task {
             while let next = pending {

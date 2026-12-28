@@ -96,6 +96,37 @@ final class EngineTests: XCTestCase {
         }
     }
 
+    /// Клетчатый квадрат едет вправо, форма должна поехать за ним в обе стороны от середины клипа.
+    func testTracker() async throws {
+        let url = try await makeVideo(seconds: 1) { base, stride, frame in
+            for y in 0..<360 {
+                for x in 0..<640 {
+                    let dx = x - 100 - frame * 6, dy = y - 130
+                    let inside = (0..<100).contains(dx) && (0..<100).contains(dy)
+                    let light = inside ? ((dx / 20 + dy / 20) % 2 == 0 ? 235 : 30) : 100 + (x / 40 + y / 40) % 3 * 8
+                    let pixel = base + y * stride + x * 4
+                    pixel[0] = UInt8(light)
+                    pixel[1] = UInt8(light)
+                    pixel[2] = UInt8(inside ? min(255, light + 20) : light)
+                    pixel[3] = 255
+                }
+            }
+        }
+        let clip = try await MovieFile(url: url).makeClip()
+        // На 15-м кадре квадрат стоит на 190...290 по ширине.
+        let window = Window(x: 240.0 / 640, y: 0.5, width: 110.0 / 640, height: 110.0 / 360)
+        var reported = 0.0
+        let steps = try await Tracker.follow(window, in: clip, from: 300) { reported = $0 }
+        XCTAssertGreaterThan(reported, 0.9)
+        XCTAssertEqual(steps.map(\.time), steps.map(\.time).sorted())
+        let first = try XCTUnwrap(steps.first), last = try XCTUnwrap(steps.last)
+        XCTAssertLessThan(first.time, 60)
+        XCTAssertGreaterThan(last.time, 540)
+        XCTAssertEqual(first.dx, -90.0 / 640, accuracy: 0.04, "назад")
+        XCTAssertEqual(last.dx, 78.0 / 640, accuracy: 0.04, "вперёд")
+        XCTAssertEqual(last.dy, 0, accuracy: 0.05)
+    }
+
     // MARK: - Монтаж и экспорт
 
     func testExportMixedClips() async throws {
@@ -565,7 +596,8 @@ final class EngineTests: XCTestCase {
     }
 
     /// Четыре цветных квадрата: красный, зелёный / синий, серый.
-    private func makeVideo(transform: CGAffineTransform = .identity, seconds: Int, hlg: Bool = false) async throws -> URL {
+    private func makeVideo(transform: CGAffineTransform = .identity, seconds: Int, hlg: Bool = false,
+                           draw: ((UnsafeMutablePointer<UInt8>, Int, Int) -> Void)? = nil) async throws -> URL {
         let width = 640, height = 360
         let url = ProjectStore.mediaDirectory.appendingPathComponent("\(UUID().uuidString).mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
@@ -612,7 +644,17 @@ final class EngineTests: XCTestCase {
 
         for index in 0..<(seconds * 30) {
             while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 5_000_000) }
-            XCTAssertTrue(adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 30)))
+            var frame = buffer
+            if let draw {
+                // Кодировщик может ещё держать прошлый кадр, поэтому каждый рисуется в новый буфер.
+                var fresh: CVPixelBuffer?
+                CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &fresh)
+                frame = try XCTUnwrap(fresh)
+                CVPixelBufferLockBaseAddress(frame, [])
+                draw(CVPixelBufferGetBaseAddress(frame)!.assumingMemoryBound(to: UInt8.self), CVPixelBufferGetBytesPerRow(frame), index)
+                CVPixelBufferUnlockBaseAddress(frame, [])
+            }
+            XCTAssertTrue(adaptor.append(frame, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 30)))
         }
         input.markAsFinished()
         writer.endSession(atSourceTime: CMTime(value: CMTimeValue(seconds), timescale: 1))

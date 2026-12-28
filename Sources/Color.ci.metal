@@ -173,4 +173,54 @@ float4 contribute(sample_t sum, sample_t node, sample_t reference, float strengt
     return float4(sum.rgb + (node.rgb - reference.rgb) * strength, sum.a);
 }
 
+// То же самое, но сила в каждой точке берётся из маски.
+float4 contributeMasked(sample_t sum, sample_t node, sample_t reference, sample_t mask, float strength) {
+    return float4(sum.rgb + (node.rgb - reference.rgb) * strength * mask.r, sum.a);
+}
+
+// MARK: Маски: белое — нода действует
+
+static float band(float value, float low, float high, float soft) {
+    // Крайние положения ползунков означают «без ограничения», в том числе для значений ярче белого.
+    float bottom = low <= 0.0 ? 1.0 : smoothstep(low - soft, low, value);
+    float top = high >= 1.0 ? 1.0 : 1.0 - smoothstep(high, high + soft, value);
+    return bottom * top;
+}
+
+// Выбор по оттенку (середина, половина ширины), насыщенности и яркости (от, до).
+float4 qualify(sample_t p, float2 hue, float2 saturation, float2 luma, float softness) {
+    float3 c = p.rgb;
+    float high = max(max(c.r, c.g), c.b), low = min(min(c.r, c.g), c.b), range = high - low;
+    float soft = max(softness, 0.001);
+    float key = band(range / max(high, 0.0001), saturation.x, saturation.y, soft) * band(dot(c, luma709), luma.x, luma.y, soft);
+    if (hue.y < 0.5) {
+        float angle = 0.0;
+        if (range > 0.0001) {
+            angle = high == c.r ? (c.g - c.b) / range : high == c.g ? 2.0 + (c.b - c.r) / range : 4.0 + (c.r - c.g) / range;
+        }
+        float distance = abs(fract(angle / 6.0 - hue.x + 0.5) - 0.5);
+        key *= 1.0 - smoothstep(hue.y, hue.y + soft * 0.5, distance);
+    }
+    return float4(float3(key), 1.0);
+}
+
+// Форма: 0 овал, 1 прямоугольник, 2 градиент сверху вниз. На границе формы маска равна половине.
+float4 window(float2 center, float2 radius, float2 axis, float softness, float shape, destination dest) {
+    float2 d = dest.coord() - center;
+    d = float2(dot(d, axis), dot(d, float2(-axis.y, axis.x))) / radius;
+    float key;
+    if (shape > 1.5) {
+        key = smoothstep(-1.0, 1.0, d.y);
+    } else {
+        float edge = shape > 0.5 ? max(abs(d.x), abs(d.y)) : length(d);
+        float soft = clamp(softness, 0.002, 1.0);
+        key = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, edge);
+    }
+    return float4(float3(key), 1.0);
+}
+
+float4 both(sample_t a, sample_t b) { return float4(a.rgb * b.r, 1.0); }
+
+float4 invert(sample_t a) { return float4(1.0 - a.rgb, 1.0); }
+
 } }

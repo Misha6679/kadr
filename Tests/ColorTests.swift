@@ -209,6 +209,87 @@ final class ColorTests: XCTestCase {
         check(value, [0.9, 0.3, 0.1], "LUT в ноде", 0.002)
     }
 
+    // MARK: - Маски
+
+    func testQualifier() {
+        let red: Pixel = [0.8, 0.2, 0.2], blue: Pixel = [0.2, 0.2, 0.8], gray = Pixel(repeating: 0.5)
+        var node = ColorNode()
+        node.wheels.offset.master = 0.2   // +0.1 к сигналу там, где действует маска
+        node.mask.qualifier = .around(red: red.x, green: red.y, blue: red.z)
+        XCTAssertEqual(node.mask.qualifier?.hue ?? -1, 0, accuracy: 1e-9)
+        var result = run([node], .video, [red, blue, gray])
+        check(result[0], red + 0.1, "красный выбран")
+        check(result[1], blue, "синий не тронут")
+        check(result[2], gray, "серый не тронут")
+        node.mask.inverted = true
+        result = run([node], .video, [red, blue])
+        check(result[0], red, "наоборот: красный не тронут")
+        check(result[1], blue + 0.1, "наоборот: синий выбран")
+        node.showsMask = true
+        check(run([node], .video, [blue])[0], Pixel(repeating: 1), "вид маски")
+        node.showsMask = false
+        node.mask.inverted = false
+        node.mask.qualifier = .around(red: 0.2, green: 0.2, blue: 0.8)
+        XCTAssertEqual(node.mask.qualifier?.hue ?? -1, 2.0 / 3, accuracy: 1e-9)
+        check(run([node], .video, [blue])[0], blue + 0.1, "синий выбран")
+        node.mask.qualifier = .around(red: 0.5, green: 0.5, blue: 0.5)
+        result = run([node], .video, [gray, red])
+        check(result[0], gray + 0.1, "серый выбран")
+        check(result[1], red, "красный насыщен, не выбран")
+        node.mask.qualifier = Qualifier()
+        check(run([node], .video, [red])[0], red + 0.1, "без ограничений выбрано всё")
+    }
+
+    func testWindow() {
+        let area = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let image = CIImage(color: .black).cropped(to: area)
+        var node = ColorNode()
+        node.wheels.offset.master = 1   // чёрный станет 0.5
+        node.mask.window = Window(x: 0.25, y: 0.25, width: 0.2, height: 0.4, softness: 0)
+        /// Точка в долях от левого верхнего угла.
+        func value(_ x: Double, _ y: Double, at time: Int64 = 0) -> Double {
+            var output = [Float](repeating: -1, count: 4)
+            let spot = CGRect(x: Int(x * 200), y: Int((1 - y) * 100), width: 1, height: 1)
+            context.render(Grader.apply([node], to: image, encoding: .video, time: time), toBitmap: &output, rowBytes: 16,
+                           bounds: spot, format: .RGBAf, colorSpace: nil)
+            return Double(output[0])
+        }
+        XCTAssertEqual(value(0.25, 0.25), 0.5, accuracy: step, "внутри овала")
+        XCTAssertEqual(value(0.33, 0.25), 0.5, accuracy: step, "по ширине помещается")
+        XCTAssertEqual(value(0.25, 0.75), 0, accuracy: step, "снизу пусто: ноль координат сверху")
+        XCTAssertEqual(value(0.33, 0.41), 0, accuracy: step, "угол овала")
+        node.mask.window?.shape = .rectangle
+        XCTAssertEqual(value(0.33, 0.41), 0.5, accuracy: step, "угол прямоугольника")
+        // Поворот на 90 градусов идёт в пикселях: было 40x40, станет таким же.
+        node.mask.window?.rotation = 90
+        XCTAssertEqual(value(0.33, 0.41), 0.5, accuracy: step)
+        node.mask.window?.rotation = 0
+        node.mask.window?.track = [Window.Step(time: 0, dx: 0, dy: 0, scale: 1), Window.Step(time: 600, dx: 0.5, dy: 0.5, scale: 1)]
+        XCTAssertEqual(value(0.25, 0.25), 0.5, accuracy: step)
+        XCTAssertEqual(value(0.25, 0.25, at: 600), 0, accuracy: step)
+        XCTAssertEqual(value(0.75, 0.75, at: 600), 0.5, accuracy: step, "форма ушла за объектом")
+        XCTAssertEqual(value(0.5, 0.5, at: 300), 0.5, accuracy: step, "между точками — плавно")
+        node.mask.window = Window(shape: .gradient, height: 1)
+        XCTAssertEqual(value(0.5, 0.01), 0.5, accuracy: 0.01, "градиент: верх полностью")
+        XCTAssertEqual(value(0.5, 0.99), 0, accuracy: 0.01, "низ не тронут")
+    }
+
+    func testFrameTransform() {
+        var clip = Clip(fileName: "a", sourceDuration: 600, inPoint: 0, outPoint: 600)
+        clip.fill = false
+        let source = CGSize(width: 1920, height: 1080), canvas = CGSize(width: 1080, height: 1920)
+        func place(_ x: Double, _ y: Double) -> CGPoint {
+            CGPoint(x: x, y: y).applying(clip.frameTransform(source: source, canvas: canvas, at: 0))
+        }
+        XCTAssertEqual(place(0.5, 0.5), CGPoint(x: 0.5, y: 0.5))
+        XCTAssertEqual(place(0, 0).x, 0, accuracy: 1e-9)
+        XCTAssertEqual(place(0, 0).y, 0.5 - 607.5 / 1920 / 2, accuracy: 1e-9, "вписано по ширине")
+        clip.placement = Placement(scale: 0.5, x: 0.25, y: -0.25)
+        XCTAssertEqual(place(0.5, 0.5).x, 0.75, accuracy: 1e-9)
+        XCTAssertEqual(place(0.5, 0.5).y, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(place(1, 0.5).x, 1, accuracy: 1e-9)
+    }
+
     func testScopes() throws {
         var created: CVPixelBuffer?
         CVPixelBufferCreate(nil, 480, 400, kCVPixelFormatType_32BGRA, nil, &created)

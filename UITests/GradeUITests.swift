@@ -48,6 +48,24 @@ final class GradeUITests: XCTestCase {
         shot("25-curves-scope")
         app.buttons["Скопы"].tap()
 
+        app.buttons["Маска"].tap()
+        // Середина строки — это подпись, переключатель у правого края.
+        app.switches["По цвету"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        eventually("настройки выбора по цвету") { app.sliders["Оттенок"].exists }
+        app.sliders["Ширина"].adjust(toNormalizedSliderPosition: 0.2)
+        app.buttons["Показать маску"].tap()
+        sleep(3)
+        shot("26-qualifier")
+        app.buttons["Скрыть маску"].tap()
+        app.buttons["Пипетка"].tap()
+        let picker = app.descendants(matching: .any)["Выбор цвета"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        sleep(2)
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4)).tap()
+        eventually("после пипетки видна маска") { app.buttons["Скрыть маску"].exists }
+        sleep(3)
+        shot("27-picked")
+
         app.buttons["Добавить ноду"].tap()
         app.buttons["Параллельная"].tap()
         eventually("параллельная нода") { nodes.count == 2 }

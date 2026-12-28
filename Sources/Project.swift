@@ -72,10 +72,12 @@ struct ColorNode: Codable, Equatable {
     var wheels = Wheels()
     var curves = Curves()
     var lut: Lut?
+    var mask = Mask()
     var cst: CST?                 // если задан, нода только переводит цвет, остальное в ней не действует
     var join = Join.serial
     var enabled = true
     var strength: Double = 1      // доля вклада ноды
+    var showsMask = false         // только для предпросмотра, в проект не пишется
 
     /// Не меняет свой вход.
     var isNeutral: Bool {
@@ -88,7 +90,7 @@ struct ColorNode: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case exposure, contrast, saturation, temperature, tint, wheels, curves, lut, cst, join, enabled, strength
+        case exposure, contrast, saturation, temperature, tint, wheels, curves, lut, mask, cst, join, enabled, strength
     }
 
     func mixed(with other: ColorNode, _ t: Double) -> ColorNode {
@@ -110,6 +112,7 @@ extension ColorNode {
         wheels = try c.decodeIfPresent(Wheels.self, forKey: .wheels) ?? wheels
         curves = try c.decodeIfPresent(Curves.self, forKey: .curves) ?? curves
         lut = try c.decodeIfPresent(Lut.self, forKey: .lut)
+        mask = try c.decodeIfPresent(Mask.self, forKey: .mask) ?? mask
         cst = try c.decodeIfPresent(CST.self, forKey: .cst)
         join = try c.decodeIfPresent(Join.self, forKey: .join) ?? join
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
@@ -470,6 +473,15 @@ struct Project: Codable, Equatable {
         let all = starts
         let index = all.lastIndex { $0 <= time } ?? 0
         return (index, clamp(time - all[index], 0, clips[index].duration))
+    }
+
+    /// Меняет клип основной дорожки или клип наложения.
+    mutating func update(_ id: Clip.ID, _ change: (inout Clip) -> Void) {
+        if let index = clips.firstIndex(where: { $0.id == id }) {
+            change(&clips[index])
+        } else if let index = overlays.firstIndex(where: { $0.id == id }) {
+            change(&overlays[index].clip)
+        }
     }
 
     // MARK: Наложения
