@@ -145,6 +145,8 @@ struct EditView: View {
         let item = TextItem(text: "Текст", start: start, duration: min(3 * ticksPerSecond, max(ticksPerSecond, project.duration - start)))
         store.edit { $0.texts.append(item) }
         selection = .text(item.id)
+        // Надпись проявляется плавно: ставим курсор туда, где она уже видна.
+        if !player.isPlaying { player.seek(start + ticksPerSecond / 4) }
     }
 
     private func addMusic(_ result: Result<URL, Error>) async {
