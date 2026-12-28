@@ -201,12 +201,12 @@ struct EditView: View {
     private var addRow: some View {
         HStack(spacing: 6) {
             PhotosPicker(selection: $pickedVideo, matching: .videos, preferredItemEncoding: .current) {
-                if importing { ProgressView() } else { Label("Видео", systemImage: "pip") }
+                if importing { ProgressView() } else { addLabel("Видео", "pip") }
             }
             .disabled(importing)
             .accessibilityLabel("Видео поверх видео")
-            Button { addText() } label: { Label("Текст", systemImage: "textformat") }
-            Button { choosingMusic = true } label: { Label("Музыка", systemImage: "music.note") }
+            Button { addText() } label: { addLabel("Текст", "textformat") }
+            Button { choosingMusic = true } label: { addLabel("Музыка", "music.note") }
             if captioning {
                 ProgressView().padding(.horizontal)
             } else {
@@ -214,12 +214,20 @@ struct EditView: View {
                     Button("Русский") { makeCaptions("ru-RU") }
                     Button("English") { makeCaptions("en-US") }
                     Button("Türkçe") { makeCaptions("tr-TR") }
-                } label: { Label("Субтитры", systemImage: "captions.bubble") }
+                } label: { addLabel("Субтитры", "captions.bubble") }
             }
         }
         .font(.caption)
         .buttonStyle(.bordered)
         .disabled(project.clips.isEmpty)
+    }
+
+    /// Плотнее обычного Label, чтобы четыре кнопки помещались в строку.
+    private func addLabel(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).accessibilityHidden(true)
+            Text(title).lineLimit(1).minimumScaleFactor(0.8)
+        }
     }
 
     private func addOverlay(_ item: PhotosPickerItem) async {

@@ -379,9 +379,10 @@ final class EngineTests: XCTestCase {
     }
 
     func testStoreOverlays() async throws {
+        // Сначала хранилище: при открытии оно удаляет файлы, которых нет в сохранённом проекте.
+        let store = ProjectStore()
         let main = try await MovieFile(url: try await makeVideo(seconds: 2)).makeClip()
         let file = try await makeVideo(seconds: 2)
-        let store = ProjectStore()
         for old in store.project.clips { store.delete(old.id) }
         store.add([main])
         let overlay = store.project.makeOverlay(try await MovieFile(url: file).makeClip(), at: 9000)
