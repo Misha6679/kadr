@@ -21,11 +21,14 @@ final class CutUITests: XCTestCase {
         sleep(3)
         shot("1-trim")
 
-        app.buttons["Играть"].tap()
+        // Жмём в одну точку без повторного поиска кнопки: ролик длится 5 секунд
+        // и на медленной машине успевал закончиться раньше нажатия на паузу.
+        let button = app.buttons["Играть"].frame
+        let spot = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: button.midX, dy: button.midY))
+        spot.tap()
         XCTAssertTrue(app.buttons["Пауза"].waitForExistence(timeout: 5))
-        sleep(1)
-        app.buttons["Пауза"].tap()
-        XCTAssertTrue(app.buttons["Играть"].waitForExistence(timeout: 5))
+        spot.tap()
+        XCTAssertTrue(app.buttons["Играть"].waitForExistence(timeout: 3))
 
         app.sliders["scrubber"].adjust(toNormalizedSliderPosition: 0.7)
         sleep(1)

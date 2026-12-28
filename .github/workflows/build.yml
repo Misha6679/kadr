@@ -73,10 +73,12 @@ jobs:
               for test in json.load(open('shots/manifest.json')):
                   for a in test['attachments']:
                       name = a['suggestedHumanReadableName'].split('_')[0]
-                      shutil.copy('shots/' + a['exportedFileName'], f'report/{name}.png' if a['exportedFileName'].endswith('.png') else 'report/' + a['exportedFileName'])
+                      if a['exportedFileName'].endswith('.png'):
+                          shutil.copy('shots/' + a['exportedFileName'], f'report/{name}.png')
           PY
           grep -E "error:|warning:|Test Case|failed|Fatal|\*\*" test.log | sort -u > report/summary.txt || true
           tail -300 test.log > report/tail.txt || true
+          gzip -c test.log > report/test.log.gz || true
           echo "$GITHUB_SHA" > report/commit.txt
           cd report
           git init -q -b ci-report

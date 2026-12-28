@@ -440,6 +440,26 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(model.player.currentItem === item, "цвет не должен заменять сам ролик")
     }
 
+    func testPlayAndPause() async throws {
+        var clip = try await MovieFile(url: try await makeVideo(seconds: 3)).makeClip()
+        clip.speed = 0.25   // 12 секунд: ролик точно не кончится сам
+        let project = Project(clips: [clip])
+        let model = PlayerModel()
+        func wait(_ done: () -> Bool) async throws {
+            for _ in 0..<500 where !done() { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+        model.load(project) { XCTFail($0) }
+        try await wait { model.player.currentItem != nil }
+        model.togglePlay(duration: project.duration)
+        try await wait { model.time > 0 }
+        XCTAssertTrue(model.isPlaying)
+        model.togglePlay(duration: project.duration)
+        try await wait { !model.isPlaying }
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertGreaterThan(model.time, 0)
+        XCTAssertLessThan(model.time, project.duration, "остановлено паузой, а не концом ролика")
+    }
+
     func testCaptionGrouping() {
         let words: [Captioner.Word] = [
             ("Привет,", 0, 0.4), ("это", 0.4, 0.2), ("новый", 0.6, 0.3), ("ролик.", 0.9, 0.4),
