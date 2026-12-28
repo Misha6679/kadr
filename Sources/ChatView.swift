@@ -94,6 +94,7 @@ struct ChatView: View {
             Label(entry.text, systemImage: "checkmark")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("action")
         case .problem:
             Label(entry.text, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)

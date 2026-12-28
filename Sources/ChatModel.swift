@@ -165,7 +165,8 @@ final class ChatModel: ObservableObject {
                     store.edit(checkpoint: false) { $0 = project }
                 }
                 entries.append(Entry(kind: .action, text: outcome.note))
-                if let focus = outcome.focus, !player.isPlaying, !focus.contains(player.time) {
+                if let focus = outcome.focus, !player.isPlaying,
+                   player.time <= focus.lowerBound || player.time >= focus.upperBound {
                     // Показываем место правки; чуть глубже начала, где надпись уже проявилась.
                     player.seek(focus.lowerBound + min(ticksPerSecond / 4, (focus.upperBound - focus.lowerBound) / 2))
                 }

@@ -241,10 +241,11 @@ final class EngineTests: XCTestCase {
     }
 
     func testStoreEditing() async throws {
+        // Сначала хранилище: при открытии оно удаляет файлы, которых нет в сохранённом проекте.
+        let store = ProjectStore()
         let url = try await makeVideo(seconds: 2)
         let clip = try await MovieFile(url: url).makeClip()
         XCTAssertEqual(clip.duration, 1200, accuracy: 20)
-        let store = ProjectStore()
         while store.canUndo { store.undo() }
         for old in store.project.clips { store.delete(old.id) }
         var marked = clip
