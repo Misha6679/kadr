@@ -39,6 +39,7 @@ jobs:
           { echo '```'; grep -E 'error:|BUILD FAILED' build.log | sort -u | head -100; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   test:
+    needs: build   # не занимать вторую машину, пока код не собрался
     runs-on: macos-26
     timeout-minutes: 45
     permissions:
