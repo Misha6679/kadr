@@ -26,6 +26,10 @@ final class ProjectStore: ObservableObject {
         do {
             project = try JSONDecoder().decode(Project.self, from: data)
             removeUnusedMedia()
+            struct Version: Decodable { let schemaVersion: Int }
+            if let version = try? JSONDecoder().decode(Version.self, from: data), version.schemaVersion < 4 {
+                Task { await addMissingCST() }
+            }
         } catch {
             // Не затираем непрочитанный проект и не трогаем медиафайлы.
             let backup = Self.documents.appendingPathComponent("project-broken-\(Int(Date().timeIntervalSince1970)).json")
@@ -43,6 +47,16 @@ final class ProjectStore: ObservableObject {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.mediaDirectory.path)) ?? []
         for file in files where !used.contains(file) {
             try? FileManager.default.removeItem(at: Self.mediaDirectory.appendingPathComponent(file))
+        }
+    }
+
+    /// До версии 4 систему HDR в SDR переводила незаметно. Теперь это видимая нода, добавляем её в старые проекты.
+    private func addMissingCST() async {
+        for clip in project.clips + project.overlays.map(\.clip) {
+            guard let encoding = try? await Encoding.of(clip.url), encoding != .video else { continue }
+            update(clip.id) {
+                if !$0.nodes.contains(where: { $0.cst != nil }) { $0.nodes.append(ColorNode(cst: CST(input: encoding))) }
+            }
         }
     }
 

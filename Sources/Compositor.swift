@@ -5,6 +5,7 @@ import CoreImage
 struct ClipLayer {
     let trackID: CMPersistentTrackID
     let transform: CGAffineTransform
+    let encoding: Encoding
     let clip: Clip
     let start: Int64
 }
@@ -64,7 +65,8 @@ final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
 final class Compositor: NSObject, AVVideoCompositing {
     /// Общие на всё приложение: предпросмотр во время жеста меняет компоновку много раз в секунду.
     private static let context = CIContext(options: [
-        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+        .workingFormat: CIFormat.RGBAh
     ])
     /// Пространство, в котором система сама читает видео с тегами Rec.709.
     /// CGColorSpace.itur_709 использует другую гамму, и картинка становилась светлее исходной.
@@ -78,9 +80,13 @@ final class Compositor: NSObject, AVVideoCompositing {
         return CIImage(cvPixelBuffer: buffer).colorSpace ?? CGColorSpace(name: CGColorSpace.itur_709)!
     }()
 
+    /// 10 бит без перевода цвета: Log и HDR доходят до графа такими, как записаны в файле.
     var sourcePixelBufferAttributes: [String: any Sendable]? {
-        [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+        [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)]
     }
+    var supportsWideColorSourceFrames: Bool { true }
+    var supportsHDRSourceFrames: Bool { true }
+    var canConformColorOfSourceFrames: Bool { true }
     var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
         [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
     }
@@ -124,7 +130,9 @@ final class Compositor: NSObject, AVVideoCompositing {
         var background = black
         if layer.clip.blurredBackground {
             let cover = place(image, in: canvas, fill: true)
-            background = grade(blur(cover, sigma: canvas.width * 0.04), ColorNode(exposure: -0.8)).composited(over: black)
+            background = blur(cover, sigma: canvas.width * 0.04)
+                .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -0.8])
+                .composited(over: black)
         }
         return arrange(image, layer, at: time, canvas).composited(over: background).cropped(to: canvas)
     }
@@ -132,9 +140,14 @@ final class Compositor: NSObject, AVVideoCompositing {
     /// Кадр исходника с цветом и эффектами. nil, если кадра в этот момент нет.
     private func picture(_ layer: ClipLayer, at time: Int64, _ request: AVAsynchronousVideoCompositionRequest) -> CIImage? {
         guard let buffer = request.sourceFrame(byTrackID: layer.trackID) else { return nil }
-        var image = orient(CIImage(cvPixelBuffer: buffer), with: layer.transform)
-        for node in layer.clip.nodes { image = grade(image, node) }
-        return apply(layer.clip.effects, to: image, time: time)
+        let effects = layer.clip.effects
+        var nodes = layer.clip.nodes
+        if effects.look != .none { nodes.append(ColorNode().mixed(with: effects.look.node, effects.lookAmount)) }
+        // Граф работает с сигналом файла, поэтому Core Image не должен переводить цвет сам. Дальше — линейный свет.
+        let signal = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+        let graded = Grader.apply(nodes, to: signal, encoding: layer.encoding)
+        let image = graded.matchedToWorkingSpace(from: Self.outputSpace) ?? graded
+        return apply(effects, to: orient(image, with: layer.transform), time: time)
     }
 
     /// Размер, место, поворот и видимость клипа в кадре. Вокруг картинки остаётся прозрачность.
@@ -177,29 +190,12 @@ final class Compositor: NSObject, AVVideoCompositing {
                                                         y: canvas.midY - scaled.extent.midY))
     }
 
-    // MARK: - Цвет и эффекты
-
-    private func grade(_ input: CIImage, _ node: ColorNode) -> CIImage {
-        if node.isNeutral { return input }
-        var image = input.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: node.exposure])
-        image = image.applyingFilter("CITemperatureAndTint", parameters: [
-            "inputNeutral": CIVector(x: 6500 + node.temperature * 3000, y: 0),
-            "inputTargetNeutral": CIVector(x: 6500, y: 0)
-        ])
-        // Контраст и насыщенность — в гамма-пространстве, чтобы средняя точка была на середине серого.
-        return image
-            .applyingFilter("CILinearToSRGBToneCurve")
-            .applyingFilter("CIColorControls", parameters: [
-                kCIInputContrastKey: node.contrast,
-                kCIInputSaturationKey: node.saturation
-            ])
-            .applyingFilter("CISRGBToneCurveToLinear")
-    }
+    // MARK: - Эффекты
 
     private func apply(_ effects: Effects, to input: CIImage, time: Int64) -> CIImage {
         if effects == Effects() { return input }
         let extent = input.extent
-        var image = grade(input, ColorNode().mixed(with: effects.look.node, effects.lookAmount))
+        var image = input
         if effects.blur > 0 { image = blur(image, sigma: effects.blur * extent.width * 0.03) }
         if effects.sharpen > 0 {
             image = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: effects.sharpen * 2])

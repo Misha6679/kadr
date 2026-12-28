@@ -19,7 +19,7 @@ struct KadrApp: App {
                     .tabItem { Label("Cut", systemImage: "scissors") }
                 EditView()
                     .tabItem { Label("Edit", systemImage: "slider.horizontal.below.rectangle") }
-                Text("Color появится на этапе 3")
+                ColorView()
                     .tabItem { Label("Color", systemImage: "circle.hexagongrid") }
             }
             .environmentObject(store)

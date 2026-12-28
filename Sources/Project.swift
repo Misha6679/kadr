@@ -26,18 +26,121 @@ enum Aspect: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// Нода цветокоррекции. Нода из Cut всегда первая в массиве; на этапе 3 она станет первой нодой графа.
+/// Цветовой круг: сдвиг оттенка (x вправо, y вверх, не дальше 1 от центра) и общий уровень.
+struct Wheel: Codable, Equatable {
+    var x: Double = 0
+    var y: Double = 0
+    var master: Double = 0   // -1...1
+
+    /// Значения для красного, зелёного и синего. Красный вверху круга, зелёный слева внизу, синий справа внизу.
+    func channels(tint: Double, level: Double) -> SIMD3<Double> {
+        let side = 3.0.squareRoot() / 2
+        return SIMD3(y, -side * x - 0.5 * y, side * x - 0.5 * y) * tint + master * level
+    }
+}
+
+struct Wheels: Codable, Equatable {
+    var lift = Wheel()
+    var gamma = Wheel()
+    var gain = Wheel()
+    var offset = Wheel()
+}
+
+/// Как нода соединена с предыдущей.
+enum Join: String, Codable, CaseIterable, Identifiable {
+    case serial, parallel, layer
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .serial: return "Последовательно"
+        case .parallel: return "Параллельно"
+        case .layer: return "Слоем"
+        }
+    }
+}
+
+/// Нода цветокоррекции. Массив nodes клипа — это граф: нода из Cut всегда первая, каждая следующая
+/// берёт выход предыдущей (serial) или тот же вход, что и она (parallel, layer).
 struct ColorNode: Codable, Equatable {
     var exposure: Double = 0      // стопы, -2...2
     var contrast: Double = 1      // 0.5...1.5
     var saturation: Double = 1    // 0...2
     var temperature: Double = 0   // -1 холоднее ... 1 теплее
+    // Этап 3
+    var tint: Double = 0          // -1 зеленее ... 1 пурпурнее
+    var wheels = Wheels()
+    var cst: CST?                 // если задан, нода только переводит цвет, остальное в ней не действует
+    var join = Join.serial
+    var enabled = true
+    var strength: Double = 1      // доля вклада ноды
 
-    var isNeutral: Bool { self == ColorNode() }
+    /// Не меняет свой вход.
+    var isNeutral: Bool {
+        if let cst { return cst.isIdentity }
+        var plain = self
+        plain.join = .serial
+        plain.enabled = true
+        plain.strength = 1
+        return plain == ColorNode()
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case exposure, contrast, saturation, temperature, tint, wheels, cst, join, enabled, strength
+    }
 
     func mixed(with other: ColorNode, _ t: Double) -> ColorNode {
         ColorNode(exposure: mix(exposure, other.exposure, t), contrast: mix(contrast, other.contrast, t),
                   saturation: mix(saturation, other.saturation, t), temperature: mix(temperature, other.temperature, t))
+    }
+}
+
+/// Проекты прошлых версий хранят в ноде только четыре первых значения.
+extension ColorNode {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? exposure
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? contrast
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? saturation
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? temperature
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? tint
+        wheels = try c.decodeIfPresent(Wheels.self, forKey: .wheels) ?? wheels
+        cst = try c.decodeIfPresent(CST.self, forKey: .cst)
+        join = try c.decodeIfPresent(Join.self, forKey: .join) ?? join
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
+        strength = try c.decodeIfPresent(Double.self, forKey: .strength) ?? strength
+    }
+}
+
+extension Array where Element == ColorNode {
+    /// Столбцы графа: нода и все соединённые с ней параллельно или слоем.
+    var groups: [Range<Int>] {
+        var result: [Range<Int>] = []
+        for index in indices {
+            if self[index].join == .serial || result.isEmpty {
+                result.append(index..<index + 1)
+            } else {
+                result[result.count - 1] = result[result.count - 1].lowerBound..<index + 1
+            }
+        }
+        return result
+    }
+
+    /// Последовательная нода встаёт после всего столбца, параллельная и слой — внутрь него. Возвращает место.
+    mutating func insertNode(_ node: ColorNode, after index: Int) -> Int {
+        let column = groups.first { $0.contains(index) }
+        let place = node.join == .serial ? column?.upperBound ?? count : Swift.min(index + 1, count)
+        insert(node, at: place)
+        return place
+    }
+
+    /// Нода из Cut не удаляется. Если уходит первая в столбце, её место занимает следующая.
+    mutating func removeNode(at index: Int) {
+        guard index > 0, index < count else { return }
+        let wasFirst = self[index].join == .serial
+        remove(at: index)
+        if wasFirst, index < count, self[index].join != .serial { self[index].join = .serial }
     }
 }
 
@@ -321,7 +424,7 @@ struct MusicItem: Codable, Equatable, Identifiable {
 // MARK: - Проект
 
 struct Project: Codable, Equatable {
-    var schemaVersion = 3
+    var schemaVersion = 4
     var aspect = Aspect.vertical
     var clips: [Clip] = []
     var overlays: [Overlay] = []

@@ -26,12 +26,13 @@ struct Timeline {
         for (index, clip) in project.clips.enumerated() {
             let start = starts[index]
             let lane = index % 2
-            let transform = try await place(clip, until: clip.outPoint, at: start, video[lane], audio[lane])
+            let source = try await place(clip, until: clip.outPoint, at: start, video[lane], audio[lane])
             let fadeIn = project.transitionLength(at: index)
             let fadeOut = project.transitionLength(at: index + 1)
             setLevels(audioLevels[lane], volume: clip.volume, start: start, end: start + clip.duration,
                       fadeIn: fadeIn, fadeOut: fadeOut)
-            layers.append(ClipLayer(trackID: video[lane].trackID, transform: transform, clip: clip, start: start))
+            layers.append(ClipLayer(trackID: video[lane].trackID, transform: source.transform, encoding: source.encoding,
+                                    clip: clip, start: start))
         }
 
         // Каждый ряд наложений — своя пара дорожек. Кладём по возрастанию начала:
@@ -56,12 +57,13 @@ struct Timeline {
             let out = end < item.end ? clip.inPoint + Int64(Double(end - item.start) * clip.speed) : clip.outPoint
             // Остался кадр меньше тика: дорожка была бы пустой, а инструкция ждала бы её.
             guard out > clip.inPoint else { continue }
-            let transform = try await place(clip, until: out, at: item.start, target.video, target.audio)
+            let source = try await place(clip, until: out, at: item.start, target.video, target.audio)
             let half = (end - item.start) / 2
             let fadeIn = min(item.fadeIn, half), fadeOut = min(item.fadeOut, half)
             setLevels(target.level, volume: clip.volume, start: item.start, end: end, fadeIn: fadeIn, fadeOut: fadeOut)
             overlays.append(OverlayLayer(
-                layer: ClipLayer(trackID: target.video.trackID, transform: transform, clip: clip, start: item.start),
+                layer: ClipLayer(trackID: target.video.trackID, transform: source.transform, encoding: source.encoding,
+                                 clip: clip, start: item.start),
                 lane: lanes[index], end: end, fadeIn: fadeIn, fadeOut: fadeOut))
         }
         overlays.sort { $0.lane < $1.lane }
@@ -96,17 +98,18 @@ struct Timeline {
                         videoComposition: videoComposition(project, layers, overlays, texts), audioMix: mix)
     }
 
-    /// Кладёт картинку и звук клипа на дорожки, возвращает поворот исходника.
+    /// Кладёт картинку и звук клипа на дорожки, возвращает поворот и кодировку цвета исходника.
     private static func place(_ clip: Clip, until outPoint: Int64, at start: Int64, _ video: AVMutableCompositionTrack,
-                              _ audio: AVMutableCompositionTrack) async throws -> CGAffineTransform {
+                              _ audio: AVMutableCompositionTrack) async throws -> (transform: CGAffineTransform, encoding: Encoding) {
         let asset = AVURLAsset(url: clip.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let sourceVideo = try await asset.loadTracks(withMediaType: .video).first else {
             throw EditorError.noVideo
         }
-        let (videoRange, transform) = try await sourceVideo.load(.timeRange, .preferredTransform)
+        let (videoRange, transform, formats) = try await sourceVideo.load(.timeRange, .preferredTransform, .formatDescriptions)
+        let result = (transform, formats.first.map({ Encoding.of($0) }) ?? .video)
         let wanted = CMTimeRange(start: cmTime(clip.inPoint), end: cmTime(outPoint))
         let range = wanted.intersection(videoRange)
-        guard range.duration > .zero else { return transform }
+        guard range.duration > .zero else { return result }
         try insert(range, of: sourceVideo, into: video, at: cmTime(start), speed: clip.speed)
         if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first {
             let audioRange = range.intersection(try await sourceAudio.load(.timeRange))
@@ -115,7 +118,7 @@ struct Timeline {
                 try insert(audioRange, of: sourceAudio, into: audio, at: cmTime(start) + delay, speed: clip.speed)
             }
         }
-        return transform
+        return result
     }
 
     private static func insert(_ range: CMTimeRange, of source: AVAssetTrack, into track: AVMutableCompositionTrack,

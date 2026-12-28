@@ -22,11 +22,16 @@ struct MovieFile: Transferable {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw EditorError.noVideo
         }
-        let range = try await track.load(.timeRange)
+        let (range, formats) = try await track.load(.timeRange, .formatDescriptions)
         // Округляем внутрь дорожки, чтобы клип не выходил за её границы.
         let start = Int64((range.start.seconds * Double(ticksPerSecond)).rounded(.up))
         let end = Int64((range.end.seconds * Double(ticksPerSecond)).rounded(.down))
-        return Clip(fileName: url.lastPathComponent, sourceDuration: end, inPoint: start, outPoint: end)
+        var clip = Clip(fileName: url.lastPathComponent, sourceDuration: end, inPoint: start, outPoint: end)
+        // Log, HDR и широкий охват без преобразования выглядят блёкло: сразу ставим видимую ноду CST.
+        if let encoding = formats.first.map({ Encoding.of($0) }), encoding != .video {
+            clip.nodes.append(ColorNode(cst: CST(input: encoding)))
+        }
+        return clip
     }
 }
 

@@ -72,6 +72,26 @@ final class EngineTests: XCTestCase {
         XCTAssertGreaterThan(fill.r, 100)
     }
 
+    /// HLG-видео доходит до графа таким, как записано, а нода CST переводит его в SDR по формуле.
+    func testHDRSource() async throws {
+        let url = try await makeVideo(seconds: 1, hlg: true)
+        var clip = try await MovieFile(url: url).makeClip()
+        XCTAssertEqual(clip.nodes.count, 2, "CST ставится при импорте")
+        XCTAssertEqual(clip.nodes.last?.cst?.input, Encoding(gamut: .rec2020, curve: .hlg))
+        // Серый квадрат записан кодом 128 из 255.
+        let converted = signal(try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300), 0.75, 0.75)
+        XCTAssertEqual(converted.g, 143.6, accuracy: 4, "после CST: \(converted)")
+        clip.nodes[1].enabled = false
+        let raw = signal(try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300), 0.75, 0.75)
+        XCTAssertEqual(raw.r, 128, accuracy: 3, "без CST: \(raw)")
+        XCTAssertEqual(raw.b, 128, accuracy: 3, "без CST: \(raw)")
+
+        // Для справки в логе: как тот же серый показывает система.
+        let system = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        let picture = try await system.image(at: cmTime(300)).image
+        print("HLG gray: ours \(converted), system in sRGB \(sample(picture, 0.75, 0.75)), \(String(describing: picture.colorSpace?.name))")
+    }
+
     // MARK: - Монтаж и экспорт
 
     func testExportMixedClips() async throws {
@@ -525,28 +545,33 @@ final class EngineTests: XCTestCase {
     }
 
     /// Цвет точки, координаты 0...1 от левого верхнего угла.
-    private func sample(_ image: CGImage, _ x: Double, _ y: Double) -> RGB {
+    private func sample(_ image: CGImage, _ x: Double, _ y: Double, in space: CGColorSpace? = nil) -> RGB {
         var pixel = [UInt8](repeating: 0, count: 4)
         let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                space: space ?? CGColorSpace(name: CGColorSpace.sRGB)!,
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         let w = Double(image.width), h = Double(image.height)
         context.draw(image, in: CGRect(x: -x * w, y: -(1 - y) * h, width: w, height: h))
         return (Double(pixel[0]), Double(pixel[1]), Double(pixel[2]))
     }
 
+    /// Записанное в кадре число, без перевода в sRGB.
+    private func signal(_ image: CGImage, _ x: Double, _ y: Double) -> RGB {
+        sample(image, x, y, in: image.colorSpace)
+    }
+
     /// Четыре цветных квадрата: красный, зелёный / синий, серый.
-    private func makeVideo(transform: CGAffineTransform = .identity, seconds: Int) async throws -> URL {
+    private func makeVideo(transform: CGAffineTransform = .identity, seconds: Int, hlg: Bool = false) async throws -> URL {
         let width = 640, height = 360
         let url = ProjectStore.mediaDirectory.appendingPathComponent("\(UUID().uuidString).mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoCodecKey: hlg ? AVVideoCodecType.hevc : .h264,
             AVVideoWidthKey: width, AVVideoHeightKey: height,
             AVVideoColorPropertiesKey: [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+                AVVideoColorPrimariesKey: hlg ? AVVideoColorPrimaries_ITU_R_2020 : AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: hlg ? AVVideoTransferFunction_ITU_R_2100_HLG : AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: hlg ? AVVideoYCbCrMatrix_ITU_R_2020 : AVVideoYCbCrMatrix_ITU_R_709_2
             ]
         ])
         input.transform = transform
@@ -561,6 +586,12 @@ final class EngineTests: XCTestCase {
         var created: CVPixelBuffer?
         CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &created)
         let buffer = try XCTUnwrap(created)
+        if hlg {
+            // Числа уже в HLG: с этими тегами кодировщик их не пересчитывает.
+            CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+        }
         CVPixelBufferLockBaseAddress(buffer, [])
         let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
