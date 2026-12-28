@@ -66,6 +66,20 @@ final class GradeUITests: XCTestCase {
         sleep(3)
         shot("27-picked")
 
+        // Форма: контур на экране должен совпасть с белым пятном маски.
+        app.switches["По цвету"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Без формы' OR value CONTAINS 'Без формы'")).firstMatch.tap()
+        app.buttons["Овал"].tap()
+        let shape = app.descendants(matching: .any)["Форма маски"]
+        XCTAssertTrue(shape.waitForExistence(timeout: 10))
+        let place = shape.value as? String
+        retry("форма идёт за пальцем") {
+            let center = shape.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 70, dy: 30)))
+        } until: { shape.value as? String != place }
+        sleep(3)
+        shot("28-window")
+
         app.buttons["Добавить ноду"].tap()
         app.buttons["Параллельная"].tap()
         eventually("параллельная нода") { nodes.count == 2 }
