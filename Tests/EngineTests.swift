@@ -349,6 +349,15 @@ final class EngineTests: XCTestCase {
         let cut = try await Timeline.build(project)
         XCTAssertLessThanOrEqual(ticks(cut.composition.duration.seconds), project.duration)
 
+        // От замедленного наложения в кадр попадает меньше тика: оно пропускается, а не ломает ролик.
+        long.clip.speed = 0.25
+        long.start = project.duration - 1
+        project.overlays = [long]
+        let tail = try await Timeline.build(project)
+        XCTAssertNil(tail.composition.track(withTrackID: 1000))
+        let last = try XCTUnwrap(tail.videoComposition.instructions.last as? RenderInstruction)
+        XCTAssertTrue(last.overlays.isEmpty)
+
         // Обрезка краёв: противоположный край остаётся на месте.
         var clip = main
         clip.inPoint = 200

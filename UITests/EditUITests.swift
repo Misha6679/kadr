@@ -39,8 +39,29 @@ final class EditUITests: XCTestCase {
         XCTAssertTrue(right.waitForExistence(timeout: 5))
         sleep(1)
         shot("15-overlay")
-        let before = right.value as? String
+
+        // Перенос по времени: середина блока, чтобы не задеть ручки обрезки.
+        let undo = app.buttons["Отменить"].firstMatch
+        let place = overlays.firstMatch.frame.minX
+        let middle = overlays.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(forDuration: 0.1, thenDragTo: middle.withOffset(CGVector(dx: -40, dy: 0)),
+                     withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertLessThan(overlays.firstMatch.frame.minX, place - 15, "наложение едет по дорожке за пальцем")
+        shot("18-overlay-shifted")
+        undo.tap()
+        XCTAssertEqual(overlays.firstMatch.frame.minX, place, accuracy: 1)
+
         let canvas = app.descendants(matching: .any).matching(identifier: "canvas").firstMatch
+        let scale = app.sliders["Масштаб"]
+        let size = scale.value as? String
+        canvas.pinch(withScale: 1.5, velocity: 1)
+        sleep(1)
+        XCTAssertNotEqual(scale.value as? String, size, "размер меняется двумя пальцами")
+        shot("19-overlay-pinched")
+        undo.tap()
+        XCTAssertEqual(scale.value as? String, size, "щипок отменяется одним нажатием")
+
+        let before = right.value as? String
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
             .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.6)))
         sleep(1)

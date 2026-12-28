@@ -54,6 +54,8 @@ struct Timeline {
             let clip = item.clip
             // За концом основного видео кадров нет, лишнее отрезаем.
             let out = end < item.end ? clip.inPoint + Int64(Double(end - item.start) * clip.speed) : clip.outPoint
+            // Остался кадр меньше тика: дорожка была бы пустой, а инструкция ждала бы её.
+            guard out > clip.inPoint else { continue }
             let transform = try await place(clip, until: out, at: item.start, target.video, target.audio)
             let half = (end - item.start) / 2
             let fadeIn = min(item.fadeIn, half), fadeOut = min(item.fadeOut, half)

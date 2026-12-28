@@ -62,12 +62,13 @@ final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
 
 /// Один компоновщик для предпросмотра и экспорта, поэтому картинка в них совпадает.
 final class Compositor: NSObject, AVVideoCompositing {
-    private let context = CIContext(options: [
+    /// Общие на всё приложение: предпросмотр во время жеста меняет компоновку много раз в секунду.
+    private static let context = CIContext(options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
     ])
     /// Пространство, в котором система сама читает видео с тегами Rec.709.
     /// CGColorSpace.itur_709 использует другую гамму, и картинка становилась светлее исходной.
-    private let outputSpace: CGColorSpace = {
+    private static let outputSpace: CGColorSpace = {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer)
         guard let buffer else { return CGColorSpace(name: CGColorSpace.itur_709)! }
@@ -110,7 +111,7 @@ final class Compositor: NSObject, AVVideoCompositing {
             image = draw(text, at: time, canvas).composited(over: image)
         }
 
-        context.render(image.cropped(to: canvas), to: output, bounds: canvas, colorSpace: outputSpace)
+        Self.context.render(image.cropped(to: canvas), to: output, bounds: canvas, colorSpace: Self.outputSpace)
         request.finish(withComposedVideoFrame: output)
     }
 
