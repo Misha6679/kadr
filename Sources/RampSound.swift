@@ -63,8 +63,8 @@ enum TimeStretch {
     }
 }
 
-/// Звук клипа с изменённой скоростью, готовый к укладке на дорожку одним куском. Системное растягивание
-/// (AVMutableCompositionTrack.scaleTimeRange) после каждой смены скорости молчит до полсекунды и съедает конец звука.
+/// Звук клипа с изменённой скоростью, готовый к укладке на дорожку одним куском. Системное растягивание хуже:
+/// .spectral после каждой смены скорости молчит до полсекунды и съедает конец звука, .timeDomain фальшивит на стыках.
 actor RampSound {
     static let shared = RampSound()
     static let rate = 48000.0
@@ -142,6 +142,7 @@ actor RampSound {
             AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false
         ])
         output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw EditorError.export("звук клипа не читается") }
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? EditorError.export("звук клипа не читается") }
         while let sample = output.copyNextSampleBuffer() {

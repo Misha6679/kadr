@@ -741,7 +741,18 @@ final class EngineTests: XCTestCase {
             let shown = signal(try await frame(project, at: time), 0.5, 0.5).g
             XCTAssertEqual(shown, expected, accuracy: 8, "доля \(share)")
         }
-        try await checkSound(project)
+        let result = try await Exporter().render(project)
+        let length = try await AVURLAsset(url: result).load(.duration).seconds
+        XCTAssertEqual(length, seconds(project.duration), accuracy: 0.1)
+        try await checkSound(in: result, length: seconds(project.duration))
+
+        // Готовый файл со сжатым звуком (AAC, как у айфона) сам служит исходником.
+        let copy = ProjectStore.mediaDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        try FileManager.default.copyItem(at: result, to: copy)
+        var compressed = try await MovieFile(url: copy).makeClip()
+        compressed.speed = 0.5
+        let sound = try await RampSound.shared.file(for: compressed, length: compressed.duration)
+        try await checkSound(in: sound, length: seconds(compressed.duration))
     }
 
     /// Соседние клипы и наложение с разной скоростью: звук не прерывается на стыках и доходит до конца.
@@ -775,7 +786,10 @@ final class EngineTests: XCTestCase {
         session.outputFileType = .m4a
         await session.export()
         XCTAssertEqual(session.status, .completed, "\(String(describing: session.error))", line: line)
-        let length = seconds(project.duration)
+        try await checkSound(in: url, length: seconds(project.duration), line: line)
+    }
+
+    private func checkSound(in url: URL, length: Double, line: UInt = #line) async throws {
         var place = 0.0
         while place < length - 0.1 {
             let level = try await loudness(url, place, place + 0.1)

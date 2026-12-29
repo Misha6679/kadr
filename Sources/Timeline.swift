@@ -112,14 +112,15 @@ struct Timeline {
         let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
         let audioRange = try await sourceAudio?.load(.timeRange)
         let pieces = clip.pieces(until: outPoint)
-        // Звук с изменённой скоростью готовим сами и кладём одним куском.
-        let stretched = clip.hasRamp || clip.speed != 1
-        if stretched, sourceAudio != nil, let length = pieces.last?.offset.upperBound {
-            let file = AVURLAsset(url: try await RampSound.shared.file(for: clip, length: length),
-                                  options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        // Звук с изменённой скоростью готовим сами и кладём одним куском. Если не вышло, его растянет система.
+        var stretched = false
+        if clip.hasRamp || clip.speed != 1, sourceAudio != nil, let length = pieces.last?.offset.upperBound,
+           let url = try? await RampSound.shared.file(for: clip, length: length) {
+            let file = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             if let sound = try await file.loadTracks(withMediaType: .audio).first {
                 let range = CMTimeRange(start: .zero, duration: cmTime(length)).intersection(try await sound.load(.timeRange))
                 try audio.insertTimeRange(range, of: sound, at: cmTime(start))
+                stretched = true
             }
         }
         for piece in pieces {

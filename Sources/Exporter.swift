@@ -43,6 +43,7 @@ final class Exporter: ObservableObject {
         }
         session.videoComposition = timeline.videoComposition
         session.audioMix = timeline.audioMix
+        session.audioTimePitchAlgorithm = .timeDomain   // нужен, только если RampSound не справился
         session.outputURL = url
         session.outputFileType = .mp4
 

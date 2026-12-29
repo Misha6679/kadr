@@ -81,6 +81,7 @@ final class PlayerModel: ObservableObject {
             item.audioMix = timeline.audioMix
         } else {
             let item = AVPlayerItem(asset: timeline.composition)
+            item.audioTimePitchAlgorithm = .timeDomain   // нужен, только если RampSound не справился
             item.videoComposition = timeline.videoComposition
             item.audioMix = timeline.audioMix
             player.replaceCurrentItem(with: item)
