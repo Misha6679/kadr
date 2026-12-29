@@ -3,6 +3,23 @@ import XCTest
 /// Машины GitHub бывают в разы медленнее телефона: жест теряется, экран обновляется с опозданием.
 @MainActor
 extension XCTestCase {
+    /// Самый свежий проект в списке.
+    func openProject(_ app: XCUIApplication) {
+        let card = app.buttons["project"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 30), "список проектов")
+        card.tap()
+        XCTAssertTrue(app.buttons["pages"].waitForExistence(timeout: 20), "проект открылся")
+    }
+
+    /// Страница через сворачиваемое меню: cut, edit, color или chat.
+    func openPage(_ name: String, _ app: XCUIApplication) {
+        app.buttons["pages"].tap()
+        let item = app.buttons["page-\(name)"]
+        XCTAssertTrue(item.waitForExistence(timeout: 10))
+        item.tap()
+        eventually("меню свернулось") { !item.exists }
+    }
+
     /// Ждёт, пока условие выполнится.
     func eventually(_ message: String, seconds: Double = 15, _ done: () -> Bool) {
         let limit = Date().addingTimeInterval(seconds)

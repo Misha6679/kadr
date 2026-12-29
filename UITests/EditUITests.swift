@@ -13,30 +13,83 @@ final class EditUITests: XCTestCase {
         continueAfterFailure = true
         let app = XCUIApplication()
         app.launch()
-        app.tabBars.buttons["Edit"].tap()
+        openProject(app)
+        openPage("edit", app)
         let clips = app.descendants(matching: .any).matching(identifier: "editclip")
         XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 20))
-        sleep(2)
+        sleep(3)
         shot("7-edit")
+        let canvas = app.descendants(matching: .any).matching(identifier: "canvas").firstMatch
+        let size = canvas.frame.size
+
+        /// Поднимает панель инструмента и ждёт её.
+        func open(_ tool: String) {
+            let close = app.buttons["Закрыть панель"]
+            if close.exists { close.tap(); eventually("панель закрылась") { !close.exists } }
+            app.buttons[tool].firstMatch.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 5), tool)
+        }
+        func closePanel() {
+            app.buttons["Закрыть панель"].tap()
+            eventually("панель закрылась") { !app.buttons["Закрыть панель"].exists }
+        }
 
         clips.element(boundBy: 1).tap()
+        XCTAssertTrue(app.buttons["Скорость"].waitForExistence(timeout: 5), "под дорожками инструменты клипа")
+        sleep(1)
+        shot("7a-tools")
+        open("Движение")
         app.sliders["Масштаб"].adjust(toNormalizedSliderPosition: 0.1)
         app.buttons["Добавить ключ"].tap()
         XCTAssertTrue(app.staticTexts["Ключей: 1"].waitForExistence(timeout: 5))
+        XCTAssertEqual(canvas.frame.size, size, "видео не меняет размер, когда открыта панель")
         shot("8-motion")
-        app.buttons["Эффекты"].tap()
-        app.sliders["Виньетка"].adjust(toNormalizedSliderPosition: 0.8)
+
+        open("Скорость")
+        shot("9-speed")
+        app.buttons["Кривая"].tap()
+        let curve = app.descendants(matching: .any)["Кривая скорости"]
+        XCTAssertTrue(curve.waitForExistence(timeout: 5))
+        XCTAssertEqual(curve.value as? String, "Точек: 2")
+        app.buttons["Замедлить середину"].tap()
+        eventually("готовая форма") { curve.value as? String == "Точек: 6" }
+        retry("касание ставит точку") {
+            curve.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.7)).tap()
+        } until: { curve.value as? String == "Точек: 7" }
+        sleep(2)
+        shot("9a-ramp")
+        closePanel()
         sleep(1)
-        shot("9-effects")
-        app.buttons["Переход"].tap()
+        shot("9b-ramp-track")
+
+        open("Переход")
+        app.buttons["Шторка"].tap()
+        XCTAssertTrue(app.sliders["Длина, с"].waitForExistence(timeout: 5))
         sleep(1)
         shot("10-transition")
+
+        // Установка из каталога по сети.
+        app.buttons["Каталог"].tap()
+        let install = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Установить '")).firstMatch
+        XCTAssertTrue(install.waitForExistence(timeout: 10))
+        shot("10a-catalog")
+        let name = String(install.label.dropFirst("Установить ".count))
+        install.tap()
+        eventually("плагин установлен", seconds: 60) { app.images["Установлен"].exists }
+        app.buttons["Готово"].tap()
+        let plugin = app.buttons[name]
+        XCTAssertTrue(plugin.waitForExistence(timeout: 10), "установленный переход в списке")
+        app.buttons["Растворение"].swipeLeft()
+        plugin.tap()
+        sleep(3)
+        shot("10b-plugin")
+        open("Плагины")
+        shot("10c-effects")
+        closePanel()
 
         let overlays = app.descendants(matching: .any).matching(identifier: "overlay")
         XCTAssertEqual(overlays.count, 1)
         overlays.firstMatch.tap()
-        let right = app.sliders["Вправо"]
-        XCTAssertTrue(right.waitForExistence(timeout: 5))
         sleep(1)
         shot("15-overlay")
 
@@ -53,16 +106,17 @@ final class EditUITests: XCTestCase {
         undo.tap()
         eventually("отмена переноса") { abs(overlays.firstMatch.frame.minX - place) < 1 }
 
-        let canvas = app.descendants(matching: .any).matching(identifier: "canvas").firstMatch
+        open("Движение")
+        let right = app.sliders["Вправо"]
         let scale = app.sliders["Масштаб"]
-        let size = scale.value as? String
+        let zoom = scale.value as? String
         retry("размер меняется двумя пальцами") {
             canvas.pinch(withScale: 1.5, velocity: 1)
-        } until: { scale.value as? String != size }
+        } until: { scale.value as? String != zoom }
         sleep(1)
         shot("19-overlay-pinched")
         undo.tap()
-        eventually("щипок отменяется одним нажатием") { scale.value as? String == size }
+        eventually("щипок отменяется одним нажатием") { scale.value as? String == zoom }
 
         let before = right.value as? String
         retry("наложение двигается пальцем по кадру") {
@@ -71,18 +125,21 @@ final class EditUITests: XCTestCase {
         } until: { right.value as? String != before }
         sleep(1)
         shot("16-overlay-moved")
+        closePanel()
         app.buttons["Разрезать"].firstMatch.tap()
         eventually("режется выбранное наложение") { overlays.count == 2 }
         XCTAssertEqual(clips.count, 2)
-        app.buttons["Отменить"].firstMatch.tap()
+        undo.tap()
         eventually("отмена разреза наложения") { overlays.count == 1 }
-        app.buttons["Переход"].tap()
+        open("Плавность")
         XCTAssertTrue(app.sliders["Появление, с"].waitForExistence(timeout: 5))
         shot("17-overlay-fade")
+        closePanel()
 
+        app.buttons["Снять выделение"].tap()
         app.buttons["Текст"].firstMatch.tap()
         let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "панель текста открывается сама")
         field.tap()
         field.typeText(" Hello")
         sleep(1)
@@ -90,11 +147,14 @@ final class EditUITests: XCTestCase {
         app.buttons["Готово"].tap()
         sleep(1)
         shot("12-text")
+        closePanel()
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "text").count, 1)
 
         app.descendants(matching: .any).matching(identifier: "music").firstMatch.tap()
+        open("Звук")
         XCTAssertTrue(app.sliders["Затухание"].waitForExistence(timeout: 5))
         shot("13-music")
+        closePanel()
         app.buttons["Играть"].firstMatch.tap()
         sleep(2)
         shot("14-playing")

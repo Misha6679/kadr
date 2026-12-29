@@ -14,7 +14,8 @@ final class GradeUITests: XCTestCase {
         continueAfterFailure = true
         let app = XCUIApplication()
         app.launch()
-        app.tabBars.buttons["Color"].tap()
+        openProject(app)
+        openPage("color", app)
         let clips = app.descendants(matching: .any).matching(identifier: "colorclip")
         let nodes = app.descendants(matching: .any).matching(identifier: "node")
         XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 20))
@@ -46,6 +47,12 @@ final class GradeUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["scope"].waitForExistence(timeout: 5))
         sleep(4)
         shot("25-curves-scope")
+        for (name, picture) in [("Кожа", "25a-skin"), ("CIE", "25b-cie"), ("RGB", "25c-rgb")] {
+            app.buttons[name].tap()
+            sleep(3)
+            shot(picture)
+        }
+        app.buttons["Waveform"].tap()
         app.buttons["Скопы"].tap()
 
         app.buttons["Маска"].tap()
@@ -101,5 +108,27 @@ final class GradeUITests: XCTestCase {
         eventually("у наложения свой граф") { nodes.count == 1 }
         sleep(1)
         shot("24-overlay-color")
+
+        // Копирование: весь граф первого клипа на второй, потом сразу на все.
+        let copying = app.buttons["Копировать и вставить цвет"]
+        clips.element(boundBy: 0).tap()
+        eventually("граф первого клипа") { nodes.count == 3 }
+        copying.tap()
+        shot("29-copy-menu")
+        app.buttons["Все ноды клипа"].tap()
+        clips.element(boundBy: 1).tap()
+        eventually("второй клип ещё без правок") { nodes.count == 1 }
+        copying.tap()
+        app.buttons["В этот клип"].tap()
+        eventually("граф вставлен во второй клип") { nodes.count >= 2 }
+        app.buttons["Отменить"].firstMatch.tap()
+        eventually("вставка отменяется") { nodes.count == 1 }
+        copying.tap()
+        app.buttons["Во все клипы сразу"].tap()
+        eventually("граф вставлен во все клипы") { nodes.count >= 2 }
+        clips.element(boundBy: 2).tap()
+        eventually("и в наложение") { nodes.count >= 2 }
+        sleep(1)
+        shot("29a-pasted")
     }
 }

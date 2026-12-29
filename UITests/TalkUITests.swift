@@ -15,7 +15,8 @@ final class TalkUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-fakeClaude"]
         app.launch()
-        app.tabBars.buttons["Чат"].tap()
+        openProject(app)
+        openPage("chat", app)
         let key = app.secureTextFields["key"]
         XCTAssertTrue(key.waitForExistence(timeout: 20))
         shot("30-key")

@@ -30,14 +30,21 @@ final class ChatTests: XCTestCase {
         try run("update_clip", ["id": id.clips[0], "source_in": 1, "source_out": 4.5, "speed": 2, "volume": 0.5, "frame": "blur"])
         XCTAssertEqual([project.clips[0].inPoint, project.clips[0].outPoint, project.clips[0].duration], [600, 2700, 1050])
         XCTAssertTrue(project.clips[0].blurredBackground && !project.clips[0].fill)
-        try run("update_clip", ["id": id.clips[1], "transition": "wipe", "transition_duration": 0.5, "look": "warm", "vignette": 0.4])
+        try run("update_clip", ["id": id.clips[1], "transition": "wipe", "transition_duration": 0.5])
         XCTAssertEqual(project.clips[1].transition, Transition(kind: .wipe, duration: 300))
-        XCTAssertEqual(project.clips[1].effects.look, .warm)
         try run("update_clip", ["id": id.clips[1], "transition": "none"])
         XCTAssertNil(project.clips[1].transition)
         try run("update_clip", ["id": id.overlay, "start": 0.5, "fade_in": 1, "scale": 0.4, "x": 0.2])
         XCTAssertEqual([project.overlays[0].start, project.overlays[0].fadeIn], [300, 600])
         XCTAssertEqual(project.overlays[0].clip.placement, Placement(scale: 0.4, x: 0.2))
+
+        let ramp = [["source_time": 4, "speed": 4], ["source_time": 1, "speed": 0.5]]
+        try run("update_clip", ["id": id.clips[0], "speed_ramp": ramp])
+        XCTAssertEqual(project.clips[0].ramp, [SpeedPoint(time: 600, speed: 0.5), SpeedPoint(time: 2400, speed: 4)])
+        let described = EditorCommands.summary(project, playhead: 0)["clips"] as? [[String: Any]]
+        XCTAssertEqual((described?[0]["speed_ramp"] as? [Any])?.count, 2)
+        try run("update_clip", ["id": id.clips[0], "speed": 2])
+        XCTAssertFalse(project.clips[0].hasRamp, "ровная скорость убирает кривую")
 
         try run("split_clip", ["id": id.clips[0], "time": 1])
         XCTAssertEqual(project.clips.count, 3)
@@ -87,7 +94,7 @@ final class ChatTests: XCTestCase {
         let id = ids(start)
         let bad: [(String, [String: Any])] = [
             ("update_clip", ["id": "c000000", "speed": 2]), ("update_clip", ["id": id.clips[0]]),
-            ("update_clip", ["id": id.clips[0], "speed": 9]), ("update_clip", ["id": id.clips[0], "speed": "2"]),
+            ("update_clip", ["id": id.clips[0], "speed": 20]), ("update_clip", ["id": id.clips[0], "speed": "2"]),
             ("update_clip", ["id": id.clips[0], "speed": 2, "colour": "red"]), ("update_clip", ["id": id.clips[0], "volume": true]),
             ("update_clip", ["id": id.clips[0], "speed": 2, "source_in": 4, "source_out": 4]),
             ("update_clip", ["id": id.clips[0], "transition": "wipe"]), ("update_clip", ["id": id.clips[1], "speed": 2, "start": 1]),

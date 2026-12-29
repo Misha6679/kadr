@@ -612,6 +612,253 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(lines.last?.end, ticks(3.3), "не дальше конца видео")
     }
 
+    // MARK: - Проекты
+
+    /// Проект версии 0.1 переезжает в список вместе со своими видео.
+    func testLegacyProjectIsAdopted() async throws {
+        _ = ProjectStore()   // уборка файлов сейчас, а не после создания видео
+        let url = try await makeVideo(seconds: 1)
+        var old = Project(clips: [try await MovieFile(url: url).makeClip()])
+        old.schemaVersion = 4
+        try JSONEncoder().encode(old).write(to: ProjectStore.legacyURL)
+
+        let store = ProjectStore()
+        defer { store.deleteProject(store.currentID) }
+        let count = store.projects.count
+        XCTAssertEqual(store.project.clips, old.clips)
+        XCTAssertEqual(store.projects.first { $0.id == store.currentID }?.name, "Мой проект")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ProjectStore.legacyURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "видео на месте")
+
+        let again = ProjectStore()
+        XCTAssertEqual(again.currentID, store.currentID)
+        XCTAssertEqual(again.projects.count, count, "второй раз не переносится")
+
+        // Испорченный файл откладывается, видео никто не трогает.
+        try Data("{".utf8).write(to: ProjectStore.legacyURL)
+        let stray = try await makeVideo(seconds: 1)
+        let third = ProjectStore()
+        XCTAssertNotNil(third.errorMessage)
+        XCTAssertEqual(third.projects.count, count)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stray.path), "вдруг оно из непрочитанного проекта")
+        for name in try FileManager.default.contentsOfDirectory(atPath: ProjectStore.documents.path) where name.hasPrefix("project-") {
+            try FileManager.default.removeItem(at: ProjectStore.documents.appendingPathComponent(name))
+        }
+    }
+
+    func testSeveralProjects() async throws {
+        let store = ProjectStore()
+        let home = store.currentID
+        let urls = [try await makeVideo(seconds: 1), try await makeVideo(seconds: 1), try await makeVideo(seconds: 1)]
+        var clips: [Clip] = []
+        for url in urls { clips.append(try await MovieFile(url: url).makeClip()) }
+
+        store.createProject()
+        let first = store.currentID
+        XCTAssertFalse(store.projects.contains { $0.id == first }, "пустой проект в списке не появляется")
+        store.add([clips[0]])
+        store.renameProject(first, to: "  Свадьба ")
+        store.createProject()
+        let second = store.currentID
+        XCTAssertFalse(store.canUndo, "отмена не переходит между проектами")
+        store.add([clips[1]])
+        XCTAssertEqual(store.projects.prefix(2).map(\.id), [second, first])
+        XCTAssertEqual(store.projects[1].name, "Свадьба")
+
+        // Долгий импорт закончился, когда открыт уже другой проект.
+        store.add([clips[2]], to: first)
+        XCTAssertEqual(store.project.clips.map(\.id), [clips[1].id])
+        store.open(first)
+        XCTAssertEqual(store.project.clips.map(\.id), [clips[0].id, clips[2].id])
+        store.update(clips[0].id) { $0.volume = 0.3 }
+        store.checkpoint()
+        store.renameProject(first, to: "Другое имя")
+        store.undo()
+        XCTAssertEqual(store.projects.first { $0.id == first }?.name, "Другое имя", "отмена не меняет название")
+
+        // Перезапуск: видео остальных проектов не считаются лишними.
+        let reopened = ProjectStore()
+        XCTAssertEqual(reopened.currentID, first)
+        for url in urls { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path)) }
+        reopened.duplicateProject(first)
+        let copy = try XCTUnwrap(reopened.projects.first { $0.name == "Другое имя копия" })
+        XCTAssertEqual(copy.duration, reopened.project.duration)
+        for id in [copy.id, first, second] { reopened.deleteProject(id) }
+        XCTAssertNotEqual(reopened.currentID, first)
+        _ = ProjectStore()
+        for url in urls { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "видео удалённых проектов убраны") }
+        store.open(home)
+    }
+
+    // MARK: - Кривая скорости
+
+    func testSpeedCurveMath() {
+        var clip = Clip(fileName: "a", sourceDuration: 6000, inPoint: 600, outPoint: 4200)
+        clip.ramp = [SpeedPoint(time: 600, speed: 2), SpeedPoint(time: 4200, speed: 2)]
+        XCTAssertEqual(clip.duration, 1800, "ровная кривая — обычная скорость")
+        for preset in RampPreset.allCases {
+            clip.ramp = preset.points(for: clip)
+            let pieces = clip.pieces(until: clip.outPoint)
+            XCTAssertEqual(pieces.first?.source.lowerBound, clip.inPoint)
+            XCTAssertEqual(pieces.last?.source.upperBound, clip.outPoint)
+            XCTAssertEqual(pieces.last?.offset.upperBound, clip.duration, "\(preset): куски в сумме дают длину клипа")
+            for (a, b) in zip(pieces, pieces.dropFirst()) {
+                XCTAssertEqual(a.source.upperBound, b.source.lowerBound)
+                XCTAssertEqual(a.offset.upperBound, b.offset.lowerBound)
+            }
+            // Туда и обратно, без шагов назад.
+            var last = clip.inPoint - 1
+            for offset in stride(from: Int64(0), through: clip.duration, by: 50) {
+                let source = clip.sourceTime(at: offset)
+                XCTAssertGreaterThan(source, last)
+                XCTAssertEqual(clip.offset(of: source), offset, accuracy: 6)
+                last = source
+            }
+            XCTAssertEqual(clip.sourceTime(at: clip.duration), clip.outPoint, accuracy: 6)
+            // Разрез не меняет общую длину, обрезка края не сдвигает противоположный.
+            if let (left, right) = clip.halves(at: clip.duration / 3) {
+                XCTAssertEqual(left.duration + right.duration, clip.duration, accuracy: 1)
+            } else { XCTFail("клип должен резаться") }
+            var item = Overlay(clip: clip, start: 1000)
+            let end = item.end
+            item.trimStart(to: 1200)
+            XCTAssertEqual(item.start, 1200, accuracy: 6)
+            XCTAssertEqual(item.end, end, accuracy: 6)
+        }
+    }
+
+    func testSpeedCurveRendersAndSounds() async throws {
+        // Яркость кадра говорит, какой это момент исходника.
+        let video = try await makeVideo(seconds: 2) { base, stride, frame in
+            for y in 0..<360 { for x in 0..<(640 * 4) { base[y * stride + x] = UInt8(20 + frame * 3) } }
+        }
+        var clip = try await MovieFile(url: try await addTone(to: video)).makeClip()
+        clip.ramp = RampPreset.slowMiddle.points(for: clip)
+        let project = Project(aspect: .horizontal, clips: [clip])
+        for share in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            let time = Int64(Double(project.duration) * share)
+            let expected = 20 + Double(clip.sourceTime(at: time) / 20) * 3
+            let shown = signal(try await frame(project, at: time), 0.5, 0.5).g
+            XCTAssertEqual(shown, expected, accuracy: 8, "доля \(share)")
+        }
+        let result = try await Exporter().render(project)
+        let length = try await AVURLAsset(url: result).load(.duration).seconds
+        XCTAssertEqual(length, seconds(project.duration), accuracy: 0.1)
+        var place = 0.1
+        while place < length - 0.25 {
+            let level = try await loudness(result, place, place + 0.15)
+            XCTAssertGreaterThan(level, 0.03, "звук пропал на \(place) с")
+            place += 0.15
+        }
+    }
+
+    // MARK: - Плагины
+
+    private static let wipe = """
+    // Author: Kadr
+    // License: MIT
+    // Description: верх показывает новый клип, низ — прежний
+    // @range(0, 1) Граница
+    uniform float edge; // = 0.5
+    uniform vec2 shift; // = vec2(0.0)
+    const int STEPS = 2;
+    float height(in vec2 p, out float other);
+    float height(in vec2 p, out float other) { other = 1.0 - p.t; return p.y; }
+    vec4 transition(vec2 uv) {
+      float other;
+      float edge = height(uv, other) > edge ? 1.0 : 0.0;
+      vec4 total = vec4(0.0);
+      for (int i = 0; i < STEPS; i++) {
+        total += mix(getFromColor(uv), getToColor(uv + shift), edge) / float(STEPS);
+      }
+      return total;
+    }
+    """
+    private static let negative = """
+    /*{ "CREDIT": "by Kadr", "INPUTS": [
+        { "NAME": "inputImage", "TYPE": "image" },
+        { "NAME": "level", "TYPE": "float", "MIN": 0, "MAX": 1, "DEFAULT": 1 },
+        { "NAME": "flip", "TYPE": "bool", "DEFAULT": true },
+        { "NAME": "tone", "TYPE": "color", "DEFAULT": [1, 1, 1, 1] }
+    ] }*/
+    void main() {
+        vec2 place = isf_FragNormCoord;
+        if (flip) place.y = 1.0 - place.y;
+        vec4 color = IMG_NORM_PIXEL(inputImage, place);
+        gl_FragColor = vec4(mix(color.rgb, 1.0 - color.rgb, level) * tone.rgb, color.a);
+    }
+    """
+
+    func testShaderParsing() throws {
+        let transition = try ShaderPlugin(source: Self.wipe)
+        XCTAssertEqual(transition.kind, .transition)
+        XCTAssertEqual([transition.author, transition.license], ["Kadr", "MIT"])
+        XCTAssertEqual(transition.parameters.map(\.name), ["edge", "shift"])
+        XCTAssertEqual(transition.parameters[0].title, "Граница")
+        XCTAssertEqual(transition.parameters.map(\.initial), [[0.5], [0, 0]])
+        let effect = try ShaderPlugin(source: Self.negative)
+        XCTAssertEqual(effect.kind, .effect)
+        XCTAssertEqual(effect.parameters.map(\.look), [.slider, .toggle, .color])
+        XCTAssertThrowsError(try ShaderPlugin(source: "void main() {}")) { XCTAssertEqual($0 as? ShaderPlugin.Failure, .unknown) }
+        XCTAssertThrowsError(try ShaderPlugin(source: "uniform sampler2D map;\nvec4 transition(vec2 uv) { return vec4(1.0); }")) {
+            XCTAssertEqual($0 as? ShaderPlugin.Failure, .extraImage)
+        }
+    }
+
+    func testPluginsRender() async throws {
+        print("Metal: \(ShaderEngine.shared.device?.name ?? "нет")")
+        try XCTSkipIf(ShaderEngine.shared.device == nil, "в этом симуляторе нет Metal")
+        let library = PluginLibrary()
+        let wipe = try await library.install(Self.wipe, id: "test-wipe", title: "Wipe")
+        let negative = try await library.install(Self.negative, id: "test-negative", title: "Negative")
+        defer { library.remove(wipe.id); library.remove(negative.id) }
+
+        let bright = try await MovieFile(url: try await makeVideo(seconds: 1)).makeClip()
+        var dark = bright
+        dark.id = UUID()
+        dark.nodes[0].exposure = -2
+        dark.transition = Transition(duration: 300, plugin: PluginUse(plugin: wipe.id, title: "Wipe"))
+        var project = Project(aspect: .horizontal, clips: [bright, dark])
+        let plain = try await frame(Project(aspect: .horizontal, clips: [bright]), at: 300)
+        let middle = try await frame(project, at: 450)
+        let top = sample(middle, 0.25, 0.25), bottom = sample(middle, 0.25, 0.75)
+        XCTAssertTrue(top.r > top.b && top.r < sample(plain, 0.25, 0.25).r - 60, "вверху новый, тёмный клип, красный слева: \(top)")
+        let expected = sample(plain, 0.25, 0.75)
+        XCTAssertEqual(bottom.b, expected.b, accuracy: 5, "внизу прежний клип без изменений")
+        XCTAssertEqual(bottom.r, expected.r, accuracy: 5)
+        project.clips[1].transition?.plugin?.values = ["edge": [1]]
+        let lowered = sample(try await frame(project, at: 450), 0.25, 0.25)
+        XCTAssertGreaterThan(lowered.r, top.r + 60, "настройка действует: весь кадр прежний")
+
+        var clip = bright
+        clip.plugins = [PluginUse(plugin: negative.id, title: "Negative")]
+        let turned = signal(try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300), 0.25, 0.25)
+        XCTAssertTrue(turned.r > 180 && turned.b < 90, "перевёрнутый негатив синего: \(turned)")
+        clip.plugins[0].amount = 0
+        let off = signal(try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300), 0.25, 0.25)
+        XCTAssertEqual(off.r, signal(plain, 0.25, 0.25).r, accuracy: 3)
+        clip.plugins = [PluginUse(plugin: "missing", title: "Нет такого")]
+        let without = signal(try await frame(Project(aspect: .horizontal, clips: [clip]), at: 300), 0.25, 0.25)
+        XCTAssertEqual(without.r, signal(plain, 0.25, 0.25).r, accuracy: 3, "удалённый плагин ничего не ломает")
+
+        let again = PluginLibrary()
+        XCTAssertTrue(again.has(wipe.id) && again.has(negative.id), "плагины переживают перезапуск")
+    }
+
+    /// Каталог в приложении читается, а его плагины собираются на этом Metal. Берём каждый двадцатый.
+    func testCatalogSample() async throws {
+        let catalog = PluginLibrary.catalog
+        XCTAssertGreaterThan(catalog.count, 100)
+        XCTAssertEqual(Set(catalog.map(\.id)).count, catalog.count, "номера не повторяются")
+        try XCTSkipIf(ShaderEngine.shared.device == nil, "в этом симуляторе нет Metal")
+        var failed: [String] = []
+        for item in stride(from: 0, to: catalog.count, by: 20).map({ catalog[$0] }) {
+            let (data, _) = try await URLSession.shared.data(from: try XCTUnwrap(item.url))
+            do { _ = try ShaderEngine.shared.compile(String(decoding: data, as: UTF8.self)) } catch { failed.append("\(item.name): \(error.localizedDescription)") }
+        }
+        XCTAssertEqual(failed, [])
+    }
+
     /// Последним: готовит проект, который откроет UI-тест.
     func testZPrepareDemoProject() async throws {
         let vertical = try await addTone(to: try await makeVideo(
@@ -629,7 +876,8 @@ final class EngineTests: XCTestCase {
         small.outPoint = 1200
         small.effects.look = .mono
         project.overlays = [project.makeOverlay(small, at: 1500)]
-        try JSONEncoder().encode(project).write(to: ProjectStore.documents.appendingPathComponent("project.json"))
+        // Файл версии 0.1: при запуске приложение перенесёт его в список проектов.
+        try JSONEncoder().encode(project).write(to: ProjectStore.legacyURL)
     }
 
     // MARK: - Помощники

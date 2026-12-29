@@ -319,7 +319,60 @@ final class ColorTests: XCTestCase {
         let histogram = ScopePicture(.histogram, buffer)
         XCTAssertGreaterThan(histogram.counts[60 * 3 + 1], 1000)
         XCTAssertGreaterThan(histogram.counts[179 * 3], 1000)
+        XCTAssertEqual(rows(.overlay, column: 200, channel: 0), [40], "в режиме RGB каналы не смешиваются")
+        XCTAssertEqual(rows(.overlay, column: 200, channel: 1), [159])
+
+        // CIE: серый в белой точке D65, чистый красный в вершине охвата Rec.709.
+        let chroma = ScopePicture(.chromaticity, buffer)
+        func hits(_ x: Double, _ y: Double) -> UInt32 {
+            let place = ScopePicture.chromaPlace(x, y)
+            let column = Int(place.across * Double(ScopePicture.width)), row = Int((1 - place.up) * Double(ScopePicture.height - 1) + 0.5)
+            var sum: UInt32 = 0
+            for r in row - 1...row + 1 { for c in column - 1...column + 1 { sum += chroma.counts[(r * ScopePicture.width + c) * 3] } }
+            return sum
+        }
+        XCTAssertGreaterThan(hits(0.3127, 0.3290), 1000)
+        XCTAssertGreaterThan(hits(0.64, 0.33), 1000)
         for kind in ScopeKind.allCases { XCTAssertNotNil(ScopePicture(kind, buffer).image(kind)) }
+    }
+
+    // MARK: - Копирование
+
+    func testCopyAndPasteNodes() {
+        let hlg = CST(input: Encoding(gamut: .rec2020, curve: .hlg)), log = CST(input: Encoding(gamut: .rec2020, curve: .appleLog))
+        func clip(_ nodes: [ColorNode]) -> Clip {
+            var clip = Clip(fileName: "a", sourceDuration: 1200, inPoint: 0, outPoint: 1200)
+            clip.nodes = nodes
+            return clip
+        }
+        var tracked = ColorNode(exposure: 1)
+        tracked.mask.window = Window(track: [Window.Step(time: 0, dx: 0.1, dy: 0, scale: 1)])
+        let source = clip([tracked, ColorNode(cst: hlg), ColorNode(contrast: 1.2), ColorNode(saturation: 0.5, join: .parallel)])
+        var project = Project(clips: [source, clip([ColorNode()]), clip([ColorNode(), ColorNode(cst: log)]), clip([ColorNode(), ColorNode(cst: hlg)])])
+        let ids = project.clips.map(\.id)
+
+        // Одна нода: место и соединение остаются, слежение за чужим объектом не копируется.
+        let one = CopiedNodes(node: tracked)
+        XCTAssertEqual(project.paste(one, into: ids[1], at: 0), 0)
+        XCTAssertEqual(project.clips[1].nodes[0].exposure, 1)
+        XCTAssertEqual(project.clips[1].nodes[0].mask.window?.track, [])
+        XCTAssertEqual(project.paste(one, into: ids[2], at: 1), 2, "вместо CST нода не вставляется, а встаёт следом")
+        XCTAssertEqual(project.clips[2].nodes.map { $0.cst == nil }, [true, false, true])
+
+        // Весь граф сразу во все клипы: перевод цвета у каждого свой.
+        project.pasteEverywhere(CopiedNodes(graph: source.nodes), at: 0)
+        XCTAssertEqual(project.clips[1].nodes.map(\.cst), [nil, nil, nil], "обычному видео чужая CST не нужна")
+        XCTAssertEqual(project.clips[1].nodes.map(\.join), [.serial, .serial, .parallel])
+        XCTAssertEqual(project.clips[2].nodes.map(\.cst), [nil, log, nil, nil])
+        XCTAssertEqual(project.clips[3].nodes.map(\.cst), [nil, hlg, nil, nil])
+        XCTAssertEqual(project.clips.map { $0.nodes.last?.saturation }, [0.5, 0.5, 0.5, 0.5])
+
+        // С обычного видео на HDR: сначала перевод цвета, потом правки.
+        project.paste(CopiedNodes(graph: [ColorNode(exposure: 0.5)]), into: ids[3], at: 0)
+        XCTAssertEqual(project.clips[3].nodes.map(\.cst), [nil, hlg, nil])
+        XCTAssertEqual(project.clips[3].nodes[2].exposure, 0.5)
+        XCTAssertEqual(project.previousClip(ids[1])?.id, ids[0])
+        XCTAssertNil(project.previousClip(ids[0]))
     }
 
     // MARK: - Граф
@@ -353,7 +406,7 @@ final class ColorTests: XCTestCase {
         nodes.removeNode(at: 2)
         XCTAssertEqual(nodes.map(\.join), [.serial, .parallel, .serial], "слой занял место удалённой ноды")
         nodes.removeNode(at: 0)
-        XCTAssertEqual(nodes.count, 3, "нода из Cut остаётся")
+        XCTAssertEqual(nodes.count, 3, "первая нода остаётся")
 
         nodes[1].wheels.gain = Wheel(x: 0.1, y: 0.2, master: 0.3)
         nodes[2].cst = CST(input: Encoding(gamut: .rec2020, curve: .appleLog))
