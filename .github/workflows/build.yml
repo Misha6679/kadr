@@ -1,7 +1,7 @@
 name: build-ipa
 on:
   push:
-    branches: [main, color, chat]
+    branches: [main, tests]
   workflow_dispatch:
 
 concurrency:
