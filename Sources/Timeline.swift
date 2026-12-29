@@ -54,7 +54,9 @@ struct Timeline {
             let target = overlayTracks[lanes[index]]
             let clip = item.clip
             // За концом основного видео кадров нет, лишнее отрезаем.
-            let out = end < item.end ? clip.inPoint + Int64(Double(end - item.start) * clip.speed) : clip.outPoint
+            var out = end < item.end ? min(clip.outPoint, clip.sourceTime(at: end - item.start)) : clip.outPoint
+            // Округление не должно вытолкнуть наложение за конец видео.
+            if let length = clip.pieces(until: out).last?.offset.upperBound, length > end - item.start { out -= 1 }
             // Остался кадр меньше тика: дорожка была бы пустой, а инструкция ждала бы её.
             guard out > clip.inPoint else { continue }
             let source = try await place(clip, until: out, at: item.start, target.video, target.audio)
@@ -107,18 +109,36 @@ struct Timeline {
         }
         let (videoRange, transform, formats) = try await sourceVideo.load(.timeRange, .preferredTransform, .formatDescriptions)
         let result = (transform, formats.first.map({ Encoding.of($0) }) ?? .video)
-        let wanted = CMTimeRange(start: cmTime(clip.inPoint), end: cmTime(outPoint))
-        let range = wanted.intersection(videoRange)
-        guard range.duration > .zero else { return result }
-        try insert(range, of: sourceVideo, into: video, at: cmTime(start), speed: clip.speed)
-        if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first {
-            let audioRange = range.intersection(try await sourceAudio.load(.timeRange))
-            if audioRange.duration > .zero {
-                let delay = CMTimeMultiplyByFloat64(audioRange.start - range.start, multiplier: 1 / clip.speed)
-                try insert(audioRange, of: sourceAudio, into: audio, at: cmTime(start) + delay, speed: clip.speed)
+        let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
+        let audioRange = try await sourceAudio?.load(.timeRange)
+        for piece in clip.pieces(until: outPoint) {
+            let wanted = CMTimeRange(start: cmTime(piece.source.lowerBound), end: cmTime(piece.source.upperBound))
+            let speed = Double(piece.source.count) / Double(piece.offset.count)
+            try insert(wanted, limit: videoRange, of: sourceVideo, into: video, at: start + piece.offset.lowerBound,
+                       length: Int64(piece.offset.count), speed: speed)
+            if let sourceAudio, let audioRange {
+                try insert(wanted, limit: audioRange.intersection(videoRange), of: sourceAudio, into: audio,
+                           at: start + piece.offset.lowerBound, length: Int64(piece.offset.count), speed: speed)
             }
         }
         return result
+    }
+
+    /// Кладёт кусок клипа. Если в исходнике его часть отсутствует (звук начался позже), место остаётся пустым.
+    private static func insert(_ wanted: CMTimeRange, limit: CMTimeRange, of source: AVAssetTrack,
+                               into track: AVMutableCompositionTrack, at start: Int64, length: Int64, speed: Double) throws {
+        let range = wanted.intersection(limit)
+        guard range.duration > .zero else { return }
+        if range == wanted {
+            try track.insertTimeRange(range, of: source, at: cmTime(start))
+            // Целые тики, как в Clip.duration: иначе соседние куски одной дорожки перекрылись бы на долю тика.
+            if range.duration != cmTime(length) {
+                track.scaleTimeRange(CMTimeRange(start: cmTime(start), duration: range.duration), toDuration: cmTime(length))
+            }
+            return
+        }
+        let delay = CMTimeMultiplyByFloat64(range.start - wanted.start, multiplier: 1 / speed)
+        try insert(range, of: source, into: track, at: cmTime(start) + delay, speed: speed)
     }
 
     private static func insert(_ range: CMTimeRange, of source: AVAssetTrack, into track: AVMutableCompositionTrack,

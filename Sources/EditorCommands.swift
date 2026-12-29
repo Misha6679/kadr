@@ -64,9 +64,23 @@ enum EditorCommands {
         var parts: [String] = []
 
         // Сначала скорость: от неё зависит длина.
-        if let speed = try args.number("speed", 0.25...4) {
-            project.update(id) { $0.speed = speed }
+        if let speed = try args.number("speed", SpeedMap.range) {
+            project.update(id) { $0.speed = speed; $0.ramp = [] }
             parts.append("скорость \(short(speed))×")
+        }
+        if let points = try args.objects("speed_ramp") {
+            let ramp = try points.map { point -> SpeedPoint in
+                guard let time = try point.time("source_time"), let speed = try point.number("speed", SpeedMap.range) else {
+                    throw ClaudeError.message("Every speed_ramp point needs source_time and speed")
+                }
+                try point.checkUnknown()
+                return SpeedPoint(time: time, speed: speed)
+            }.sorted { $0.time < $1.time }
+            guard Set(ramp.map(\.time)).count == ramp.count, ramp.count != 1 else {
+                throw ClaudeError.message("speed_ramp needs at least two points with different source_time, or an empty list to remove it")
+            }
+            project.update(id) { clip in clip.ramp = ramp.map { SpeedPoint(time: min($0.time, clip.sourceDuration), speed: $0.speed) } }
+            parts.append(ramp.isEmpty ? "скорость без кривой" : "скорость по кривой")
         }
         let sourceIn = try args.time("source_in"), sourceOut = try args.time("source_out")
         if sourceIn != nil || sourceOut != nil {
@@ -101,7 +115,6 @@ enum EditorCommands {
             }
             parts.append("положение в кадре")
         }
-        try applyEffects(args, id, &project, &parts)
         try applyTransition(args, id, &project, &parts)
         try applyOverlay(args, id, &project, &parts)
         guard !parts.isEmpty else { throw ClaudeError.message("Nothing to change") }
@@ -121,22 +134,6 @@ enum EditorCommands {
         }
     }
 
-    private static func applyEffects(_ args: Arguments, _ id: Clip.ID, _ project: inout Project, _ parts: inout [String]) throws {
-        if let look = try args.choice("look", Look.self) {
-            project.update(id) { $0.effects.look = look }
-            parts.append("фильтр «\(look.title)»")
-        }
-        let sliders: [(String, WritableKeyPath<Effects, Double>, String)] = [
-            ("look_amount", \.lookAmount, "сила фильтра"), ("blur", \.blur, "размытие"), ("sharpen", \.sharpen, "резкость"),
-            ("vignette", \.vignette, "виньетка"), ("grain", \.grain, "зерно")
-        ]
-        for (key, path, title) in sliders {
-            guard let value = try args.number(key, 0...1) else { continue }
-            project.update(id) { $0.effects[keyPath: path] = value }
-            parts.append("\(title) \(percent(value))")
-        }
-    }
-
     private static func applyTransition(_ args: Arguments, _ id: Clip.ID, _ project: inout Project, _ parts: inout [String]) throws {
         let kind = try args.string("transition", oneOf: ["none"] + TransitionKind.allCases.map(\.rawValue))
         let length = try args.time("transition_duration")
@@ -150,10 +147,10 @@ enum EditorCommands {
             return
         }
         var value = project.clips[index].transition ?? Transition()
-        if let kind = kind.flatMap(TransitionKind.init(rawValue:)) { value.kind = kind }
+        if let kind = kind.flatMap(TransitionKind.init(rawValue:)) { value.kind = kind; value.plugin = nil }
         if let length { value.duration = clamp(length, ticks(0.1), ticks(2)) }
         project.clips[index].transition = value
-        parts.append("переход «\(value.kind.title)» \(short(seconds(value.duration))) с")
+        parts.append("переход «\(value.plugin?.title ?? value.kind.title)» \(short(seconds(value.duration))) с")
     }
 
     private static func applyOverlay(_ args: Arguments, _ id: Clip.ID, _ project: inout Project, _ parts: inout [String]) throws {
@@ -402,28 +399,25 @@ enum EditorCommands {
             "frame": clip.blurredBackground ? "blur" : clip.fill ? "fill" : "fit"
         ]
         func put(_ key: String, _ value: Double, unless normal: Double) { if value != normal { result[key] = number(value) } }
-        put("speed", clip.speed, unless: 1)
+        if clip.hasRamp {
+            result["speed_ramp"] = clip.ramp.map { ["source_time": number(seconds($0.time)), "speed": number($0.speed)] as [String: Any] }
+        } else {
+            put("speed", clip.speed, unless: 1)
+        }
         put("volume", clip.volume, unless: 1)
         if clip.keyframes.isEmpty {
             result.merge(describe(clip.placement)) { $1 }
         } else {
             result["keyframes"] = clip.keyframes.map { frame -> [String: Any] in
-                let offset = Double(frame.time - clip.inPoint) / clip.speed
+                let offset = clip.played(at: frame.time) - clip.played(at: clip.inPoint)
                 return describe(frame.placement).merging(["time": number(seconds(start) + offset / Double(ticksPerSecond))]) { $1 }
             }
         }
         if let transition = clip.transition, overlay == nil {
-            result["transition"] = transition.kind.rawValue
+            result["transition"] = transition.plugin?.title ?? transition.kind.rawValue
             result["transition_duration"] = number(seconds(transition.duration))
         }
-        if clip.effects.look != .none {
-            result["look"] = clip.effects.look.rawValue
-            put("look_amount", clip.effects.lookAmount, unless: 1)
-        }
-        put("blur", clip.effects.blur, unless: 0)
-        put("sharpen", clip.effects.sharpen, unless: 0)
-        put("vignette", clip.effects.vignette, unless: 0)
-        put("grain", clip.effects.grain, unless: 0)
+        if !clip.plugins.isEmpty { result["effects"] = clip.plugins.map(\.title) }
         if let overlay {
             put("fade_in", seconds(overlay.fadeIn), unless: 0)
             put("fade_out", seconds(overlay.fadeOut), unless: 0)

@@ -33,9 +33,13 @@ final class PlayerModel: ObservableObject {
     /// Всё, что меняет сами дорожки. Остальное (цвет, текст, громкость) обновляется на лету.
     private func structureKey(_ project: Project) -> String {
         let starts = project.starts
-        let clips = project.clips.enumerated().map { "\($1.fileName):\($1.inPoint):\($1.outPoint):\($1.speed):\(starts[$0])" }
+        func key(_ clip: Clip, _ start: Int64) -> String {
+            let ramp = clip.ramp.map { "\($0.time)x\($0.speed)" }.joined(separator: ",")
+            return "\(clip.fileName):\(clip.inPoint):\(clip.outPoint):\(clip.speed):\(ramp):\(start)"
+        }
+        let clips = zip(project.clips, starts).map { key($0, $1) }
         let music = project.music.map { "\($0.fileName):\($0.inPoint):\($0.outPoint):\($0.start)" }
-        let overlays = project.overlays.map { "\($0.clip.fileName):\($0.clip.inPoint):\($0.clip.outPoint):\($0.clip.speed):\($0.start)" }
+        let overlays = project.overlays.map { key($0.clip, $0.start) }
         return [clips, overlays, music, [project.output.rawValue]].map { $0.joined(separator: "|") }.joined(separator: "/")
     }
 

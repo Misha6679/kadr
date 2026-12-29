@@ -2,47 +2,40 @@ import AVFoundation
 import PhotosUI
 import SwiftUI
 
-private enum Panel: String, CaseIterable, Identifiable {
-    case trim = "Обрезка"
-    case color = "Цвет"
-    case markers = "Маркеры"
-    var id: String { rawValue }
-}
-
+/// Быстрый монтаж: большое видео, под ним лента клипов с обрезкой за края.
 struct CutView: View {
     @EnvironmentObject private var store: ProjectStore
     @EnvironmentObject private var player: PlayerModel
     @State private var picked: [PhotosPickerItem] = []
-    @State private var selection: Clip.ID?
-    @State private var panel = Panel.trim
+    @State private var selection: EditSelection?
     @State private var importing = false
-    @State private var newMarker = ""
-    @FocusState private var typing: Bool
+    @State private var showsMarkers = false
 
-    private var selected: Clip? { store.project.clips.first { $0.id == selection } }
+    private var selected: Clip? {
+        guard case .clip(let id) = selection else { return nil }
+        return store.project.clips.first { $0.id == id }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
             header
             preview
-            scrubber
-            timeline
-            editor.frame(height: 190)
+            ScrubBar(selected: selected?.id)
+            TrackArea(player: player, selection: $selection, videoOnly: true).frame(height: 52)
             actions
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 8)
-        .onAppear {
-            if selection == nil { selection = store.project.clips.first?.id }
-        }
+        .padding(.bottom, PageMenu.inset)
         .onChange(of: picked) { _, items in
             if !items.isEmpty { Task { await importItems(items) } }
         }
+        .sheet(isPresented: $showsMarkers) { MarkerSheet().presentationDetents([.medium, .large]) }
     }
 
     private func importItems(_ items: [PhotosPickerItem]) async {
         importing = true
         defer { importing = false; picked = [] }
+        let target = store.currentID
         var clips: [Clip] = []
         for item in items {
             do {
@@ -52,14 +45,14 @@ struct CutView: View {
                 store.errorMessage = "Не удалось импортировать: \(error.localizedDescription)"
             }
         }
-        store.add(clips)
-        if selection == nil { selection = clips.first?.id }
+        store.add(clips, to: target)
     }
 
     // MARK: - Верх
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 14) {
+            HomeButton()
             Picker("Формат", selection: Binding(get: { store.project.aspect }, set: { store.setAspect($0) })) {
                 ForEach(Aspect.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -68,6 +61,7 @@ struct CutView: View {
             Spacer()
             ExportButton()
         }
+        .frame(height: 40)
     }
 
     private var preview: some View {
@@ -101,219 +95,113 @@ struct CutView: View {
         return clip.markers.filter { source >= $0.time && source < $0.time + 2 * ticksPerSecond }
     }
 
-    private var scrubber: some View {
-        HStack {
-            Text(timeLabel(player.time))
-            Slider(
-                value: Binding(get: { seconds(player.time) }, set: { player.seek(ticks($0)) }),
-                in: 0...max(seconds(store.project.duration), 0.1),
-                onEditingChanged: { player.setScrubbing($0) })
-                .accessibilityIdentifier("scrubber")
-            Text(timeLabel(store.project.duration))
-                .foregroundStyle(store.project.duration > 60 * ticksPerSecond ? Color.red : Color.primary)
-        }
-        .font(.caption.monospacedDigit())
-    }
-
-    // MARK: - Таймлайн
-
-    private var timeline: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 3) {
-                ForEach(store.project.clips) { clip in
-                    ClipTile(clip: clip, selected: clip.id == selection,
-                             width: min(240, max(52, seconds(clip.duration) * 24)))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("clip")
-                        .onTapGesture {
-                            selection = clip.id
-                            if let index = store.project.clips.firstIndex(of: clip) {
-                                player.seek(store.project.start(of: index))
-                            }
-                        }
-                        .draggable(clip.id.uuidString)
-                        .dropDestination(for: String.self) { ids, _ in
-                            guard let id = ids.first.flatMap(UUID.init(uuidString:)) else { return false }
-                            store.move(id, to: clip.id)
-                            return true
-                        }
-                }
-            }
-        }
-        .frame(height: 60)
-    }
-
-    // MARK: - Панели
-
-    private var editor: some View {
-        VStack(spacing: 8) {
-            Picker("Панель", selection: $panel) {
-                ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            if let clip = selected {
-                ScrollView {
-                    switch panel {
-                    case .trim: trimPanel(clip)
-                    case .color: colorPanel(clip)
-                    case .markers: markerPanel(clip)
-                    }
-                }
-                .contentMargins(.horizontal, 3, for: .scrollContent)
-            } else {
-                Text("Выберите клип на таймлайне")
-                    .foregroundStyle(.secondary)
-                    .frame(maxHeight: .infinity)
-            }
-        }
-    }
-
-    private func trimPanel(_ clip: Clip) -> some View {
-        VStack {
-            trimSlider("Начало", clip: clip, isStart: true)
-            trimSlider("Конец", clip: clip, isStart: false)
-            Toggle("Заполнить кадр (обрезать края)", isOn: Binding(
-                get: { clip.fill },
-                set: { value in
-                    store.checkpoint()
-                    store.update(clip.id) { $0.fill = value }
-                }))
-        }
-        .font(.caption)
-    }
-
-    private func trimSlider(_ title: String, clip: Clip, isStart: Bool) -> some View {
-        let value = isStart ? clip.inPoint : clip.outPoint
-        return HStack {
-            Text(title).frame(width: 56, alignment: .leading)
-            Slider(
-                value: Binding(
-                    get: { seconds(value) },
-                    set: { newValue in
-                        store.update(clip.id) {
-                            if isStart {
-                                $0.inPoint = max(0, min(ticks(newValue), $0.outPoint - ProjectStore.minClip))
-                            } else {
-                                $0.outPoint = min($0.sourceDuration, max(ticks(newValue), $0.inPoint + ProjectStore.minClip))
-                            }
-                        }
-                    }),
-                in: 0...max(seconds(clip.sourceDuration), 0.1),
-                onEditingChanged: { editing in
-                    if editing {
-                        store.checkpoint()
-                        player.player.pause()
-                    } else if let index = store.project.clips.firstIndex(where: { $0.id == clip.id }) {
-                        // Показать новую границу клипа.
-                        let start = store.project.start(of: index)
-                        let length = store.project.clips[index].duration
-                        player.seek(isStart ? start : start + length - ticksPerSecond / 30)
-                    }
-                })
-            Text(timeLabel(value)).monospacedDigit().frame(width: 52, alignment: .trailing)
-        }
-    }
-
-    private func colorPanel(_ clip: Clip) -> some View {
-        VStack {
-            colorSlider("Экспозиция", clip, \.exposure, -2...2)
-            colorSlider("Контраст", clip, \.contrast, 0.5...1.5)
-            colorSlider("Насыщенность", clip, \.saturation, 0...2)
-            colorSlider("Температура", clip, \.temperature, -1...1)
-            Button("Сбросить цвет") {
-                store.checkpoint()
-                store.update(clip.id) { $0.nodes[0] = ColorNode() }
-            }
-        }
-        .font(.caption)
-    }
-
-    private func colorSlider(_ title: String, _ clip: Clip, _ key: WritableKeyPath<ColorNode, Double>,
-                             _ range: ClosedRange<Double>) -> some View {
-        HStack {
-            Text(title).frame(width: 92, alignment: .leading)
-            Slider(
-                value: Binding(
-                    get: { clip.nodes.first?[keyPath: key] ?? ColorNode()[keyPath: key] },
-                    set: { value in store.update(clip.id) { $0.nodes[0][keyPath: key] = value } }),
-                in: range,
-                onEditingChanged: { if $0 { store.checkpoint() } })
-        }
-    }
-
-    private func markerPanel(_ clip: Clip) -> some View {
-        VStack(alignment: .leading) {
-            HStack {
-                TextField("Комментарий в позиции курсора", text: $newMarker)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($typing)
-                    .submitLabel(.done)
-                Button("Добавить") { addMarker() }
-                    .disabled(newMarker.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            ForEach(clip.markers.sorted { $0.time < $1.time }) { marker in
-                HStack {
-                    Text(timeLabel(marker.time)).monospacedDigit().foregroundStyle(.secondary)
-                    Text(marker.text)
-                    Spacer()
-                    Button(role: .destructive) {
-                        store.checkpoint()
-                        store.update(clip.id) { $0.markers.removeAll { $0.id == marker.id } }
-                    } label: { Image(systemName: "trash") }
-                }
-            }
-        }
-        .font(.caption)
-    }
-
-    private func addMarker() {
-        guard let (index, offset) = store.project.locate(player.time) else { return }
-        let clip = store.project.clips[index]
-        let marker = Marker(time: clip.sourceTime(at: offset), text: newMarker)
-        store.checkpoint()
-        store.update(clip.id) { $0.markers.append(marker) }
-        selection = clip.id
-        newMarker = ""
-        typing = false
-    }
-
     // MARK: - Нижняя панель (для управления одной рукой)
 
     private var actions: some View {
-        HStack {
+        HStack(spacing: 0) {
             PhotosPicker(selection: $picked, selectionBehavior: .ordered, matching: .videos,
                          preferredItemEncoding: .current) {
                 if importing { ProgressView() } else { Image(systemName: "plus.circle.fill") }
             }
             .disabled(importing)
             .accessibilityLabel("Добавить видео")
-            Spacer()
-            Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+            .frame(maxWidth: .infinity)
+            button("Отменить", "arrow.uturn.backward") { store.undo() }
                 .disabled(!store.canUndo)
-                .accessibilityLabel("Отменить")
-            Spacer()
-            Button { player.togglePlay(duration: store.project.duration) } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+            button("Маркеры", "bookmark") {
+                player.player.pause()
+                showsMarkers = true
             }
             .disabled(store.project.clips.isEmpty)
-            .accessibilityLabel(player.isPlaying ? "Пауза" : "Играть")
-            Spacer()
-            Button { store.split(at: player.time) } label: { Image(systemName: "scissors") }
+            button(player.isPlaying ? "Пауза" : "Играть", player.isPlaying ? "pause.fill" : "play.fill") {
+                player.togglePlay(duration: store.project.duration)
+            }
+            .disabled(store.project.clips.isEmpty)
+            button("Разрезать", "scissors") { store.split(at: player.time) }
                 .disabled(store.project.clips.isEmpty)
-                .accessibilityLabel("Разрезать")
-            Spacer()
-            Button(role: .destructive) {
-                if let id = selection { store.delete(id); selection = nil }
-            } label: { Image(systemName: "trash") }
-                .disabled(selected == nil)
-                .accessibilityLabel("Удалить клип")
+            button(selected?.fill == false ? "Заполнить кадр" : "Вписать в кадр",
+                   selected?.fill == false ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left") {
+                guard let selected else { return }
+                store.checkpoint()
+                store.update(selected.id) { $0.fill.toggle(); $0.blurredBackground = false }
+            }
+            .disabled(selected == nil)
+            button("Удалить клип", "trash") {
+                if let selected { store.delete(selected.id) }
+                selection = nil
+            }
+            .tint(.red)
+            .disabled(selected == nil)
         }
-        .font(.title)
-        .padding(.horizontal, 8)
+        .font(.title2)
+        .frame(height: 44)
+    }
+
+    private func button(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
     }
 }
 
-func timeLabel(_ time: Int64) -> String {
-    let total = seconds(time)
-    return String(format: "%d:%04.1f", Int(total) / 60, total.truncatingRemainder(dividingBy: 60))
+/// Маркеры клипа под курсором: добавить в текущей позиции, перейти, удалить.
+private struct MarkerSheet: View {
+    @EnvironmentObject private var store: ProjectStore
+    @EnvironmentObject private var player: PlayerModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @FocusState private var typing: Bool
+
+    private var entries: [(clip: Clip, marker: Marker, place: Int64)] {
+        store.project.clips.flatMap { clip in
+            clip.markers.map { (clip, $0, store.project.start(of: clip.id) + clip.offset(of: $0.time)) }
+        }.sorted { $0.place < $1.place }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                HStack {
+                    TextField("Комментарий на \(timeLabel(player.time))", text: $text)
+                        .focused($typing)
+                        .submitLabel(.done)
+                        .onSubmit(add)
+                    Button("Добавить", action: add)
+                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ForEach(entries, id: \.marker.id) { entry in
+                    Button {
+                        player.seek(entry.place)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(timeLabel(entry.place)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(entry.marker.text).foregroundStyle(.primary)
+                        }
+                    }
+                    .swipeActions {
+                        Button("Удалить", role: .destructive) {
+                            store.checkpoint()
+                            store.update(entry.clip.id) { $0.markers.removeAll { $0.id == entry.marker.id } }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Маркеры")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Готово") { dismiss() } }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func add() {
+        let title = text.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty, let (index, offset) = store.project.locate(player.time) else { return }
+        let clip = store.project.clips[index]
+        store.checkpoint()
+        store.update(clip.id) { $0.markers.append(Marker(time: clip.sourceTime(at: offset), text: title)) }
+        text = ""
+        typing = false
+    }
 }

@@ -63,7 +63,7 @@ enum Join: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// Нода цветокоррекции. Массив nodes клипа — это граф: нода из Cut всегда первая, каждая следующая
+/// Нода цветокоррекции. Массив nodes клипа — это граф: первая нода есть всегда, каждая следующая
 /// берёт выход предыдущей (serial) или тот же вход, что и она (parallel, layer).
 struct ColorNode: Codable, Equatable {
     var exposure: Double = 0      // стопы, -2...2
@@ -145,7 +145,7 @@ extension Array where Element == ColorNode {
         return place
     }
 
-    /// Нода из Cut не удаляется. Если уходит первая в столбце, её место занимает следующая.
+    /// Первая нода не удаляется. Если уходит первая в столбце, её место занимает следующая.
     mutating func removeNode(at index: Int) {
         guard index > 0, index < count else { return }
         let wasFirst = self[index].join == .serial
@@ -201,6 +201,17 @@ enum TransitionKind: String, Codable, CaseIterable, Identifiable {
 struct Transition: Codable, Equatable {
     var kind = TransitionKind.dissolve
     var duration: Int64 = ticksPerSecond / 2
+    /// Установленный переход вместо встроенного. Если его удалили, остаётся kind.
+    var plugin: PluginUse?
+}
+
+/// Плагин с настройками. Сам текст плагина лежит в папке Plugins.
+struct PluginUse: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var plugin: String
+    var title: String
+    var values: [String: [Double]] = [:]   // только изменённые настройки
+    var amount: Double = 1
 }
 
 enum Look: String, Codable, CaseIterable, Identifiable {
@@ -258,14 +269,22 @@ struct Clip: Codable, Equatable, Identifiable {
     var placement = Placement()
     var keyframes: [Keyframe] = []   // если не пусто, заменяют placement
     var transition: Transition?      // переход от предыдущего клипа к этому
-    var effects = Effects()
+    var effects = Effects()          // фильтры прошлых версий, новых уже не добавить
+    var ramp: [SpeedPoint] = []      // если не пусто, заменяет speed
+    var plugins: [PluginUse] = []    // установленные эффекты по порядку
 
     /// Длина на таймлайне с учётом скорости.
-    var duration: Int64 { max(1, Int64((Double(outPoint - inPoint) / speed).rounded())) }
+    var duration: Int64 {
+        guard hasRamp else { return max(1, Int64((Double(outPoint - inPoint) / speed).rounded())) }
+        let map = SpeedMap(ramp, length: sourceDuration)
+        return max(1, Int64((map.played(at: outPoint) - map.played(at: inPoint)).rounded()))
+    }
     var url: URL { ProjectStore.mediaDirectory.appendingPathComponent(fileName) }
 
     /// Время исходника для смещения от начала клипа на таймлайне.
-    func sourceTime(at offset: Int64) -> Int64 { inPoint + Int64((Double(offset) * speed).rounded()) }
+    func sourceTime(at offset: Int64) -> Int64 {
+        hasRamp ? source(played: played(at: inPoint) + Double(offset)) : inPoint + Int64((Double(offset) * speed).rounded())
+    }
 
     func placement(at source: Int64) -> Placement {
         guard let first = keyframes.first, let last = keyframes.last else { return placement }
@@ -278,7 +297,7 @@ struct Clip: Codable, Equatable, Identifiable {
 
     /// Ключ рядом с указанным временем (в пределах кадра).
     func keyframeIndex(near source: Int64) -> Int? {
-        let tolerance = Int64(Double(ticksPerSecond / 30) * max(1, speed))
+        let tolerance = Int64(Double(ticksPerSecond / 30) * max(1, speed(at: source)))
         return keyframes.firstIndex { abs($0.time - source) <= tolerance }
     }
 
@@ -315,7 +334,7 @@ struct Clip: Codable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, fileName, sourceDuration, inPoint, outPoint, fill, nodes, markers
-        case blurredBackground, speed, volume, placement, keyframes, transition, effects
+        case blurredBackground, speed, volume, placement, keyframes, transition, effects, ramp, plugins
     }
 }
 
@@ -338,6 +357,8 @@ extension Clip {
         keyframes = try c.decodeIfPresent([Keyframe].self, forKey: .keyframes) ?? keyframes
         transition = try c.decodeIfPresent(Transition.self, forKey: .transition)
         effects = try c.decodeIfPresent(Effects.self, forKey: .effects) ?? effects
+        ramp = try c.decodeIfPresent([SpeedPoint].self, forKey: .ramp) ?? ramp
+        plugins = try c.decodeIfPresent([PluginUse].self, forKey: .plugins) ?? plugins
     }
 }
 
@@ -356,16 +377,16 @@ struct Overlay: Codable, Equatable, Identifiable {
     /// Сдвигает начало, конец остаётся на месте.
     mutating func trimStart(to value: Int64) {
         let fixedEnd = end
-        let earliest = max(0, start - Int64(Double(clip.inPoint) / clip.speed))
+        let earliest = max(0, start - Int64(clip.played(at: clip.inPoint)))
         let wanted = clamp(value, earliest, fixedEnd)
-        let length = Int64((Double(fixedEnd - wanted) * clip.speed).rounded())
-        clip.inPoint = clamp(clip.outPoint - length, 0, clip.outPoint - ProjectStore.minClip)
+        let place = clip.source(played: clip.played(at: clip.outPoint) - Double(fixedEnd - wanted))
+        clip.inPoint = clamp(place, 0, clip.outPoint - ProjectStore.minClip)
         start = max(0, fixedEnd - clip.duration)
     }
 
     mutating func trimEnd(to value: Int64) {
-        let length = Int64((Double(value - start) * clip.speed).rounded())
-        clip.outPoint = clamp(clip.inPoint + length, clip.inPoint + ProjectStore.minClip, clip.sourceDuration)
+        let place = clip.source(played: clip.played(at: clip.inPoint) + Double(value - start))
+        clip.outPoint = clamp(place, clip.inPoint + ProjectStore.minClip, clip.sourceDuration)
     }
 }
 
@@ -449,7 +470,7 @@ struct MusicItem: Codable, Equatable, Identifiable {
 // MARK: - Проект
 
 struct Project: Codable, Equatable {
-    var schemaVersion = 4
+    var schemaVersion = 5
     var aspect = Aspect.vertical
     var clips: [Clip] = []
     var overlays: [Overlay] = []

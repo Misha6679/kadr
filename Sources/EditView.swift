@@ -3,11 +3,48 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Что можно сделать с выбранным элементом. Нажатие поднимает панель поверх дорожек.
+enum EditTool: String, Identifiable {
+    case speed, volume, motion, transition, fades, plugins, frame, text, place, music
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .speed: return "Скорость"
+        case .volume: return "Громкость"
+        case .motion: return "Движение"
+        case .transition: return "Переход"
+        case .fades: return "Плавность"
+        case .plugins: return "Плагины"
+        case .frame: return "Кадр"
+        case .text: return "Текст"
+        case .place: return "Размер"
+        case .music: return "Звук"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .speed: return "gauge.with.dots.needle.67percent"
+        case .volume: return "speaker.wave.2"
+        case .motion: return "move.3d"
+        case .transition: return "rectangle.righthalf.inset.filled.arrow.right"
+        case .fades: return "circle.lefthalf.filled"
+        case .plugins: return "puzzlepiece.extension"
+        case .frame: return "aspectratio"
+        case .text: return "textformat"
+        case .place: return "arrow.up.left.and.arrow.down.right"
+        case .music: return "slider.horizontal.3"
+        }
+    }
+}
+
 struct EditView: View {
     @EnvironmentObject private var store: ProjectStore
     @EnvironmentObject private var player: PlayerModel
     @State private var selection: EditSelection?
+    @State private var tool: EditTool?
     @State private var choosingMusic = false
+    @State private var choosingVideo = false
     @State private var captioning = false
     @State private var showsGuides = false
     @State private var pickedVideo: PhotosPickerItem?
@@ -20,32 +57,56 @@ struct EditView: View {
 
     private var project: Project { store.project }
 
+    /// Высота низа экрана: дорожки, отступ и ряд кнопок. Панель занимает ровно его, поэтому видео не меняет размер.
+    private static let tracks: CGFloat = 184
+    private static let bar: CGFloat = 54
+
     var body: some View {
         VStack(spacing: 8) {
             header
             preview
             transport
-            if !typing {
-                TrackArea(player: player, selection: $selection)
-                    .frame(height: project.overlays.isEmpty ? 168 : 188)
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 8) {
+                    TrackArea(player: player, selection: $selection, add: add).frame(height: Self.tracks)
+                    toolbar.frame(height: Self.bar)
+                }
+                if let tool, tools.contains(tool) {
+                    panel(tool)
+                        .frame(height: Self.tracks + Self.bar + 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
-            addRow
-            inspector.frame(height: 176)
+            .clipped()
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.bottom, PageMenu.inset)
+        .animation(.snappy(duration: 0.25), value: tool)
         .fileImporter(isPresented: $choosingMusic, allowedContentTypes: [.audio]) { result in
             Task { await addMusic(result) }
         }
+        .photosPicker(isPresented: $choosingVideo, selection: $pickedVideo, matching: .videos, preferredItemEncoding: .current)
         .onChange(of: pickedVideo) { _, item in
             if let item { Task { await addOverlay(item) } }
+        }
+        .onChange(of: selection) { _, _ in
+            if let tool, !tools.contains(tool) { self.tool = nil }
+        }
+    }
+
+    private func add(_ lane: TrackArea.Lane) {
+        switch lane {
+        case .overlay: choosingVideo = true
+        case .text: addText()
+        case .music: choosingMusic = true
         }
     }
 
     // MARK: - Верх
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 14) {
+            HomeButton()
             Menu {
                 Picker("Формат", selection: Binding(get: { project.aspect }, set: { store.setAspect($0) })) {
                     Text("9:16, 1080×1920").tag(Aspect.vertical)
@@ -67,6 +128,7 @@ struct EditView: View {
             Spacer()
             ExportButton()
         }
+        .frame(height: 40)
     }
 
     private var preview: some View {
@@ -199,47 +261,91 @@ struct EditView: View {
         }
     }
 
-    // MARK: - Добавление
+    // MARK: - Кнопки снизу
 
-    private var addRow: some View {
-        HStack(spacing: 6) {
-            PhotosPicker(selection: $pickedVideo, matching: .videos, preferredItemEncoding: .current) {
-                if importing { ProgressView() } else { addLabel("Видео", "pip") }
-            }
-            .disabled(importing)
-            .accessibilityLabel("Видео поверх видео")
-            Button { addText() } label: { addLabel("Текст", "textformat") }
-            Button { choosingMusic = true } label: { addLabel("Музыка", "music.note") }
-            if captioning {
-                ProgressView().padding(.horizontal)
-            } else {
-                Menu {
-                    Button("Русский") { makeCaptions("ru-RU") }
-                    Button("English") { makeCaptions("en-US") }
-                    Button("Türkçe") { makeCaptions("tr-TR") }
-                } label: { addLabel("Субтитры", "captions.bubble") }
-            }
+    /// Инструменты выбранного элемента.
+    private var tools: [EditTool] {
+        switch selection {
+        case .clip: return [.speed, .plugins, .transition, .motion, .volume, .frame]
+        case .overlay: return [.speed, .plugins, .fades, .motion, .volume, .frame]
+        case .text: return [.text, .place]
+        case .music: return [.music]
+        case nil: return []
         }
-        .font(.caption)
-        .buttonStyle(.bordered)
+    }
+
+    private var toolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                if selection == nil {
+                    if importing { ProgressView().frame(width: 72) } else {
+                        toolButton("Видео", "pip") { choosingVideo = true }
+                    }
+                    toolButton("Текст", "textformat") { addText() }
+                    toolButton("Музыка", "music.note") { choosingMusic = true }
+                    captions
+                } else {
+                    Button { selection = nil } label: {
+                        Image(systemName: "chevron.left").frame(width: 34, height: Self.bar).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Снять выделение")
+                    ForEach(tools) { item in
+                        toolButton(item.title, item.icon) { tool = item }
+                    }
+                }
+            }
+            .frame(minWidth: 372, alignment: selection == nil ? .center : .leading)
+        }
         .disabled(project.clips.isEmpty)
     }
 
-    /// Плотнее обычного Label, чтобы четыре кнопки помещались в строку.
-    private func addLabel(_ title: String, _ icon: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon).accessibilityHidden(true)
-            Text(title).lineLimit(1).minimumScaleFactor(0.8)
+    private func toolButton(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { toolLabel(title, icon) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+    }
+
+    private func toolLabel(_ title: String, _ icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 20)).frame(height: 24)
+            Text(title).font(.caption2).lineLimit(1).fixedSize()
+        }
+        .frame(minWidth: 72)
+        .frame(height: Self.bar)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var captions: some View {
+        if captioning {
+            ProgressView().frame(width: 72)
+        } else {
+            Menu {
+                Button("Русский") { makeCaptions("ru-RU") }
+                Button("English") { makeCaptions("en-US") }
+                Button("Türkçe") { makeCaptions("tr-TR") }
+            } label: { toolLabel("Субтитры", "captions.bubble") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Субтитры")
         }
     }
+
+    // MARK: - Добавление
 
     private func addOverlay(_ item: PhotosPickerItem) async {
         importing = true
         defer { importing = false; pickedVideo = nil }
+        let target = store.currentID
         do {
             guard let movie = try await item.loadTransferable(type: MovieFile.self) else { throw EditorError.noVideo }
-            let overlay = project.makeOverlay(try await movie.makeClip(), at: player.time)
-            store.edit { $0.overlays.append(overlay) }
+            let clip = try await movie.makeClip()
+            let place = player.time
+            var added: Overlay?
+            store.edit(in: target) { project in
+                let overlay = project.makeOverlay(clip, at: target == store.currentID ? place : 0)
+                project.overlays.append(overlay)
+                added = overlay
+            }
+            guard let overlay = added, target == store.currentID else { return }
             selection = .overlay(overlay.id)
             if !player.isPlaying { player.seek(overlay.start) }
         } catch {
@@ -252,17 +358,21 @@ struct EditView: View {
         let item = TextItem(text: "Текст", start: start, duration: min(3 * ticksPerSecond, max(ticksPerSecond, project.duration - start)))
         store.edit { $0.texts.append(item) }
         selection = .text(item.id)
+        tool = .text
         // Надпись проявляется плавно: ставим курсор туда, где она уже видна.
         if !player.isPlaying { player.seek(start + ticksPerSecond / 4) }
     }
 
     private func addMusic(_ result: Result<URL, Error>) async {
+        let target = store.currentID
         do {
             var item = try await MusicItem.imported(from: result.get(), at: min(player.time, max(0, project.duration - ticksPerSecond)))
-            // Песня обычно длиннее видео: сразу обрезаем её по концу.
-            item.outPoint = min(item.outPoint, max(ticksPerSecond, project.duration - item.start))
-            store.edit { $0.music.append(item) }
-            selection = .music(item.id)
+            store.edit(in: target) { project in
+                // Песня обычно длиннее видео: сразу обрезаем её по концу.
+                item.outPoint = min(item.outPoint, max(ticksPerSecond, project.duration - item.start))
+                project.music.append(item)
+            }
+            if target == store.currentID { selection = .music(item.id) }
         } catch {
             store.errorMessage = "Музыка не добавлена: \(error.localizedDescription)"
         }
@@ -270,13 +380,14 @@ struct EditView: View {
 
     private func makeCaptions(_ language: String) {
         let snapshot = project
+        let target = store.currentID
         captioning = true
         Task {
             defer { captioning = false }
             do {
                 let lines = try await Captioner.captions(for: snapshot, locale: Locale(identifier: language))
                 if lines.isEmpty { throw EditorError.speech("речь не найдена.") }
-                store.edit { project in
+                store.edit(in: target) { project in
                     project.texts.removeAll(where: \.isSubtitle)
                     project.texts.append(contentsOf: lines)
                 }
@@ -297,22 +408,39 @@ struct EditView: View {
         typing = false
     }
 
-    // MARK: - Инспектор
+    // MARK: - Панель инструмента
 
-    @ViewBuilder private var inspector: some View {
+    private func panel(_ tool: EditTool) -> some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(tool.title).font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {
+                    typing = false
+                    self.tool = nil
+                } label: {
+                    Image(systemName: "chevron.down.circle.fill").font(.title2).foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Закрыть панель")
+            }
+            controls(tool).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .background(Color(white: 0.11), in: UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("panel")
+    }
+
+    @ViewBuilder private func controls(_ tool: EditTool) -> some View {
         if case .clip(let id) = selection, let clip = project.clips.first(where: { $0.id == id }) {
-            ClipInspector(clip: clip)
+            ClipPanel(tool: tool, clip: clip)
         } else if case .overlay(let id) = selection, let item = project.overlays.first(where: { $0.id == id }) {
-            ClipInspector(clip: item.clip, overlay: item)
+            ClipPanel(tool: tool, clip: item.clip, overlay: item)
         } else if case .text(let id) = selection, let item = project.texts.first(where: { $0.id == id }) {
-            TextInspector(item: item, typing: $typing)
+            TextPanel(tool: tool, item: item, typing: $typing)
         } else if case .music(let id) = selection, let item = project.music.first(where: { $0.id == id }) {
-            MusicInspector(item: item)
-        } else {
-            Text(project.clips.isEmpty ? "Сначала добавьте видео на странице Cut" : "Выберите клип, наложение, текст или музыку на дорожке")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            MusicPanel(item: item)
         }
     }
 }

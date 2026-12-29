@@ -149,6 +149,7 @@ final class ChatModel: ObservableObject {
                     throw ClaudeError.message("language is required")
                 }
                 let lines = try await Captioner.captions(for: store.project, locale: Locale(identifier: language))
+                try Task.checkCancellation()   // пока шло распознавание, могли открыть другой проект
                 if lines.isEmpty { throw ClaudeError.message("No speech was recognized") }
                 save(store, &saved)
                 store.edit(checkpoint: false) { project in

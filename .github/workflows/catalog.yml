@@ -1,0 +1,35 @@
+# Проверяет, какие плагины из открытых каталогов переводятся в Metal. Запускается отправкой в ветку catalog.
+name: plugin-catalog
+on:
+  push:
+    branches: [catalog]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  catalog:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Metal toolchain
+        run: bash ci/metal.sh
+      - name: Translate and compile
+        run: bash ci/catalog/run.sh
+      - name: Publish report
+        if: always()
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p report && cd report
+          echo "$GITHUB_SHA" > commit.txt
+          git init -q -b catalog-report
+          git config user.name github-actions
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add . && git commit -qm "Catalog report for $GITHUB_SHA"
+          git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" catalog-report
