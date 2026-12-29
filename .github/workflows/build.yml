@@ -13,6 +13,8 @@ jobs:
   build:
     runs-on: macos-26-intel
     timeout-minutes: 30
+    permissions:
+      contents: write   # готовый файл кладётся в ветку ipa
     steps:
       - uses: actions/checkout@v5
       - name: Metal toolchain
@@ -38,6 +40,19 @@ jobs:
         with:
           name: Kadr-ipa
           path: Kadr.ipa
+      # Artifact отдают только после входа в GitHub, а файл из ветки можно скачать без него. В main попадает то, что прошло тесты.
+      - name: Publish ipa
+        if: github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir ipa && cp Kadr.ipa ipa/ && cd ipa
+          echo "$GITHUB_SHA" > commit.txt
+          git init -q -b ipa
+          git config user.name github-actions
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add . && git commit -qm "Kadr.ipa for $GITHUB_SHA"
+          git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" ipa
       - name: Show errors
         if: failure()
         run: |
