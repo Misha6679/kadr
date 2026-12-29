@@ -305,12 +305,24 @@ struct PluginsView: View {
     @State var kind: ShaderPlugin.Kind
     @State private var source = Source.catalog
     @State private var search = ""
+    @State private var topic: String?
     @State private var choosing = false
+
+    /// Подборки каталога: метка в файле и её русское название.
+    private var topics: [(tag: String, title: String)] {
+        kind == .transition
+            ? [("zoom", "Наезд"), ("blur", "Размытие"), ("glitch", "Глитч"), ("light", "Свет"), ("slide", "Сдвиг"), ("wipe", "Шторка"),
+               ("rotate", "Вращение"), ("3d", "Объём"), ("dissolve", "Растворение"), ("distort", "Искажение"), ("liquid", "Жидкость"),
+               ("retro", "Ретро"), ("paper", "Бумага"), ("grid", "Плитки"), ("organic", "Природа")]
+            : [("Color Effect", "Цвет"), ("Color Adjustment", "Коррекция"), ("Stylize", "Стиль"), ("Distortion Effect", "Искажение"),
+               ("Glitch", "Глитч"), ("Retro", "Ретро"), ("Film", "Плёнка"), ("Tile Effect", "Плитки"), ("Halftone Effect", "Растр"),
+               ("Blur", "Размытие"), ("Geometry Adjustment", "Геометрия"), ("Kaleidoscope", "Калейдоскоп")]
+    }
 
     private var found: [CatalogPlugin] {
         let query = search.trimmingCharacters(in: .whitespaces)
         return PluginLibrary.catalog.filter { item in
-            guard item.kind == kind else { return false }
+            guard item.kind == kind, topic == nil || item.tags.contains(topic ?? "") else { return false }
             if query.isEmpty { return true }
             return item.name.localizedCaseInsensitiveContains(query) || item.about.localizedCaseInsensitiveContains(query)
                 || item.tags.contains { $0.localizedCaseInsensitiveContains(query) }
@@ -330,11 +342,22 @@ struct PluginsView: View {
                         ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    if source == .catalog {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                Chip(title: "Все", chosen: topic == nil) { topic = nil }
+                                ForEach(topics, id: \.tag) { item in
+                                    Chip(title: item.title, chosen: topic == item.tag) { topic = item.tag }
+                                }
+                            }
+                        }
+                    }
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 if source == .catalog { catalog } else { installed }
             }
+            .onChange(of: kind) { _, _ in topic = nil }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Поиск на английском: blur, glitch…")
             .navigationTitle("Плагины")
             .navigationBarTitleDisplayMode(.inline)
