@@ -1,0 +1,49 @@
+# Быстрая проверка: только компиляция приложения и тестов, без симулятора. Запускается отправкой в ветку edits.
+name: check
+on:
+  push:
+    branches: [edits]
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile
+        run: |
+          mkdir -p report build
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          PLATFORM=$(xcrun --sdk iphonesimulator --show-sdk-platform-path)
+          FLAGS=(-swift-version 5 -sdk "$SDK" -target x86_64-apple-ios17.0-simulator -D DEBUG)
+          STATUS=0
+          xcrun swiftc "${FLAGS[@]}" -module-name Kadr -enable-testing -parse-as-library -emit-module \
+            -emit-module-path build/Kadr.swiftmodule Sources/*.swift 2>&1 | tee report/app.txt
+          [ ${PIPESTATUS[0]} -eq 0 ] || STATUS=1
+          xcrun swiftc "${FLAGS[@]}" -module-name Kadr -parse-as-library -typecheck Sources/*.swift 2>&1 | tee -a report/app.txt
+          [ ${PIPESTATUS[0]} -eq 0 ] || STATUS=1
+          for TARGET in Tests UITests; do
+            xcrun swiftc "${FLAGS[@]}" -module-name "Kadr$TARGET" -parse-as-library -typecheck -I build -I "$PLATFORM/Developer/usr/lib" \
+              -F "$PLATFORM/Developer/Library/Frameworks" $TARGET/*.swift 2>&1 | tee "report/$TARGET.txt"
+            [ ${PIPESTATUS[0]} -eq 0 ] || STATUS=1
+          done
+          echo "status $STATUS" > report/status.txt
+          exit $STATUS
+      - name: Publish report
+        if: always()
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p report && cd report
+          echo "$GITHUB_SHA" > commit.txt
+          git init -q -b check-report
+          git config user.name github-actions
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add . && git commit -qm "Check report for $GITHUB_SHA"
+          git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" check-report

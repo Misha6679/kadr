@@ -6,6 +6,7 @@ struct KadrApp: App {
     @StateObject private var store = ProjectStore()
     @StateObject private var player = PlayerModel()
     @StateObject private var exporter = Exporter()
+    @StateObject private var plugins = PluginLibrary()
     @StateObject private var chat = KadrApp.makeChat()
 
     init() {
@@ -28,6 +29,7 @@ struct KadrApp: App {
                 .environmentObject(player)
                 .environmentObject(exporter)
                 .environmentObject(chat)
+                .environmentObject(plugins)
                 .preferredColorScheme(.dark)
         }
     }

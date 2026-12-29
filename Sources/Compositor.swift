@@ -107,8 +107,14 @@ class Compositor: NSObject, AVVideoCompositing {
         var image = render(instruction.layer, at: time, request, canvas)
         if let next = instruction.next {
             let progress = Double(time - instruction.start) / Double(max(1, instruction.end - instruction.start))
-            image = transition(next.clip.transition?.kind ?? .dissolve, from: image,
-                               to: render(next, at: time, request, canvas), clamp(progress, 0, 1), canvas)
+            let incoming = render(next, at: time, request, canvas)
+            let moment = clamp(progress, 0, 1)
+            if let plugin = next.clip.transition?.plugin,
+               let drawn = shade(plugin, [image, incoming], frame: canvas, progress: moment, time: 0, instruction.format) {
+                image = drawn
+            } else {
+                image = transition(next.clip.transition?.kind ?? .dissolve, from: image, to: incoming, moment, canvas)
+            }
         }
         for overlay in instruction.overlays where time >= overlay.layer.start && time < overlay.end {
             guard let frame = picture(overlay.layer, at: time, request) else { continue }
@@ -157,7 +163,35 @@ class Compositor: NSObject, AVVideoCompositing {
         let signal = orient(CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()]), with: layer.transform)
         let graded = Grader.apply(nodes, to: signal, encoding: layer.encoding,
                                   time: layer.clip.sourceTime(at: time - layer.start))
-        return apply(effects, to: linear(graded.image, graded.encoding, instruction(request).format), time: time)
+        let format = instruction(request).format
+        let plain = apply(effects, to: linear(graded.image, graded.encoding, format), time: time)
+        return decorate(plain, layer, at: time, request.renderContext.size, format)
+    }
+
+    /// Установленные эффекты клипа по порядку.
+    private func decorate(_ input: CIImage, _ layer: ClipLayer, at time: Int64, _ canvas: CGSize, _ format: Output) -> CIImage {
+        let plugins = layer.clip.plugins.filter { $0.amount > 0 }
+        if plugins.isEmpty { return input }
+        // Большой исходник сначала уменьшаем до размера показа: эффект считается быстрее, а разницы не видно.
+        var image = input
+        let shown = max(canvas.width / image.extent.width, canvas.height / image.extent.height)
+        let scale = min(1, shown * max(1, CGFloat(layer.clip.placement(at: layer.clip.sourceTime(at: time - layer.start)).scale)))
+        if scale < 0.99 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
+        let frame = CGRect(x: 0, y: 0, width: image.extent.width.rounded(.down), height: image.extent.height.rounded(.down))
+        image = image.cropped(to: frame)
+        for plugin in plugins {
+            image = shade(plugin, [image], frame: frame, progress: 0, time: seconds(time - layer.start), format) ?? image
+        }
+        return image
+    }
+
+    /// Плагины рассчитаны на обычные числа 0...1, поэтому вокруг них — перевод из линейного света и обратно.
+    private func shade(_ plugin: PluginUse, _ images: [CIImage], frame: CGRect, progress: Double, time: Double,
+                       _ format: Output) -> CIImage? {
+        let signal: Encoding = format == .hlg ? .hlg : .video
+        let coded = images.map { Grader.convert($0, CST(input: .working, output: signal, toneMap: false, fitGamut: false)) }
+        guard let drawn = ShaderEngine.shared.draw(plugin, coded, frame: frame, progress: progress, time: time) else { return nil }
+        return Grader.convert(drawn, CST(input: signal, output: .working, toneMap: false, fitGamut: false))
     }
 
     private func instruction(_ request: AVAsynchronousVideoCompositionRequest) -> RenderInstruction {

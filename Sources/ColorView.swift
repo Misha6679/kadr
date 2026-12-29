@@ -13,10 +13,11 @@ struct ColorView: View {
     @State private var matte = false
     @State private var sourceSize = CGSize.zero
     @State private var source = Encoding.video   // кодировка файла выбранного клипа
+    @State private var note: String?             // что скопировано или вставлено
     @GestureState private var comparing = false
 
     private var project: Project { store.project }
-    private var clips: [Clip] { project.clips + project.overlays.map(\.clip) }
+    private var clips: [Clip] { project.allClips }
     private var clip: Clip? { clips.first { $0.id == selection } }
 
     var body: some View {
@@ -26,7 +27,10 @@ struct ColorView: View {
             scrubber
             strip
             if let clip {
-                NodeGraph(nodes: clip.nodes, selection: $node, add: { add($0, to: clip) })
+                HStack(spacing: 6) {
+                    copyMenu(clip)
+                    NodeGraph(nodes: clip.nodes, selection: $node, add: { add($0, to: clip) }, copy: copy)
+                }
                 NodeEditor(player: player, clip: clip, index: min(node, clip.nodes.count - 1), section: $section,
                            picking: $picking, matte: $matte, select: { node = $0 })
                     .frame(height: 206)
@@ -38,7 +42,22 @@ struct ColorView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.bottom, PageMenu.inset)
+        .overlay(alignment: .top) {
+            if let note {
+                Text(note).font(.footnote.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 50)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: note)
+        .task(id: note) {
+            guard note != nil else { return }
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if !Task.isCancelled { note = nil }
+        }
         .onAppear { if clip == nil { selectUnderCursor() } }
         .onChange(of: clips.map(\.id)) { _, _ in if clip == nil { selectUnderCursor() } }
         .task(id: clip?.fileName) {
@@ -72,6 +91,7 @@ struct ColorView: View {
 
     private var header: some View {
         HStack {
+            HomeButton().padding(.trailing, 12)
             Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!store.canUndo)
                 .accessibilityLabel("Отменить")
@@ -96,6 +116,7 @@ struct ColorView: View {
             Spacer()
             ExportButton()
         }
+        .frame(height: 40)
     }
 
     private var preview: some View {
@@ -103,7 +124,7 @@ struct ColorView: View {
         return layout {
             PlayerSurface(player: player.player)
                 .overlay { tools }
-            if scopes { ScopeView() }
+            if scopes { ScopeView(vertical: project.aspect == .vertical) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -170,9 +191,7 @@ struct ColorView: View {
             }
             .disabled(project.clips.isEmpty)
             .accessibilityLabel(player.isPlaying ? "Пауза" : "Играть")
-            Slider(value: Binding(get: { seconds(player.time) }, set: { player.seek(ticks($0)) }),
-                   in: 0...max(seconds(project.duration), 0.1), onEditingChanged: { player.setScrubbing($0) })
-            Text(timeLabel(player.time)).font(.caption.monospacedDigit())
+            ScrubBar(selected: selection)
         }
     }
 
@@ -189,6 +208,15 @@ struct ColorView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("colorclip")
                         .onTapGesture { choose(item) }
+                        .contextMenu {
+                            Button("Скопировать цвет", systemImage: "doc.on.doc") { copyGraph(of: item) }
+                            if let copied = store.copiedNodes {
+                                Button("Вставить сюда: \(copied.title)", systemImage: "doc.on.clipboard") {
+                                    choose(item)
+                                    paste(copied, into: item)
+                                }
+                            }
+                        }
                 }
             }
         }
@@ -202,6 +230,63 @@ struct ColorView: View {
         if !player.isPlaying, player.time < start || player.time >= start + clip.duration {
             player.seek(start + min(ticksPerSecond / 4, clip.duration / 2))
         }
+    }
+
+    // MARK: - Копирование
+
+    private func copyMenu(_ clip: Clip) -> some View {
+        Menu {
+            Section("Скопировать") {
+                Button("Ноду \(shownNode(clip) + 1)", systemImage: "doc.on.doc") { copy(shownNode(clip)) }
+                Button("Все ноды клипа", systemImage: "square.on.square") { copyGraph(of: clip) }
+            }
+            if let copied = store.copiedNodes {
+                Section("Вставить: \(copied.title)") {
+                    Button(copied.whole ? "В этот клип" : "В ноду \(shownNode(clip) + 1)", systemImage: "doc.on.clipboard") {
+                        paste(copied, into: clip)
+                    }
+                    Button("Во все клипы сразу", systemImage: "square.stack.3d.down.right") { pasteEverywhere(copied, clip) }
+                }
+            }
+            if let previous = project.previousClip(clip.id) {
+                Section {
+                    Button("Взять цвет предыдущего клипа", systemImage: "arrow.left.to.line") {
+                        paste(CopiedNodes(graph: previous.nodes), into: clip)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "doc.on.doc").font(.title3).frame(width: 34, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Копировать и вставить цвет")
+    }
+
+    private func shownNode(_ clip: Clip) -> Int { min(node, clip.nodes.count - 1) }
+
+    private func copy(_ index: Int) {
+        guard let clip, clip.nodes.indices.contains(index) else { return }
+        store.copiedNodes = CopiedNodes(node: clip.nodes[index])
+        note = "Нода \(index + 1) скопирована"
+    }
+
+    private func copyGraph(of clip: Clip) {
+        store.copiedNodes = CopiedNodes(graph: clip.nodes)
+        note = clip.nodes.count == 1 ? "Цвет клипа скопирован" : "Скопированы все ноды: \(clip.nodes.count)"
+    }
+
+    private func paste(_ copied: CopiedNodes, into clip: Clip) {
+        let place = clip.id == selection ? shownNode(clip) : 0
+        var shown = place
+        store.editIfChanged { shown = $0.paste(copied, into: clip.id, at: place) }
+        node = shown
+        note = "Вставлено"
+    }
+
+    private func pasteEverywhere(_ copied: CopiedNodes, _ clip: Clip) {
+        let place = shownNode(clip)
+        store.editIfChanged { $0.pasteEverywhere(copied, at: place) }
+        if let count = self.clip?.nodes.count { node = min(node, count - 1) }
+        note = "Вставлено во все клипы: \(clips.count)"
     }
 
     // MARK: - Граф
@@ -230,6 +315,7 @@ struct NodeGraph: View {
     let nodes: [ColorNode]
     @Binding var selection: Int
     let add: (Kind) -> Void
+    let copy: (Int) -> Void
 
     private var current: ColorNode { nodes[min(selection, nodes.count - 1)] }
 
@@ -285,14 +371,14 @@ struct NodeGraph: View {
         .opacity(node.enabled ? 1 : 0.5)
         .contentShape(Rectangle())
         .onTapGesture { selection = index }
+        .contextMenu { Button("Скопировать ноду", systemImage: "doc.on.doc") { copy(index) } }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("node")
     }
 
     private func title(_ index: Int) -> String {
-        if index == 0 { return "1 Cut" }
-        return nodes[index].cst == nil ? "\(index + 1)" : "\(index + 1) CST"
+        nodes[index].cst == nil ? "\(index + 1)" : "\(index + 1) CST"
     }
 
     private var menu: some View {

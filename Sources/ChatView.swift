@@ -22,12 +22,13 @@ struct ChatView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.bottom, typing ? 8 : PageMenu.inset)
         .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: $mayLook) }
     }
 
     private var header: some View {
         HStack {
+            HomeButton().padding(.trailing, 12)
             Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!store.canUndo || chat.busy)
                 .accessibilityLabel("Отменить")

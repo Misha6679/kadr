@@ -43,6 +43,7 @@ enum EditorError: LocalizedError {
     case noAudio
     case lut(String)
     case track(String)
+    case plugin(String)
 
     var errorDescription: String? {
         switch self {
@@ -53,6 +54,7 @@ enum EditorError: LocalizedError {
         case .noAudio: return "В файле нет звука."
         case .lut(let reason): return "LUT не прочитан: \(reason)."
         case .track(let reason): return "Слежение не удалось: \(reason)."
+        case .plugin(let reason): return "Плагин не подошёл: \(reason)"
         }
     }
 }
