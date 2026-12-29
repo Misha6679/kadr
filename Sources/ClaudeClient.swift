@@ -1,51 +1,27 @@
 import Foundation
 
-enum ClaudeModel: String, CaseIterable, Identifiable {
-    case opus = "claude-opus-5-6"
-    case sonnet = "claude-sonnet-5-6"
-    case haiku = "claude-haiku-5-5"
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .opus: return "Opus 5.6, самая сильная"
-        case .sonnet: return "Sonnet 5.6, вдвое дешевле"
-        case .haiku: return "Haiku 5.5, самая дешёвая"
-        }
-    }
+private extension AIModel {
     /// Доллары за миллион токенов: вход, чтение кэша, выход. Запись в кэш стоит 1,25 от входа.
-    fileprivate var price: (input: Double, cached: Double, output: Double) {
+    var price: (input: Double, cached: Double, output: Double) {
         switch self {
         case .opus: return (4, 0.2, 20)
         case .sonnet: return (2, 0.1, 10)
         case .haiku: return (0.1, 0.01, 0.5)
+        case .hydrogen, .helium, .flashLite: return (0, 0, 0)
         }
     }
     /// Если защитный фильтр остановил ответ, API сам повторит запрос на другой модели. У Haiku такого режима нет.
-    fileprivate var hasFallback: Bool { self != .haiku }
-}
-
-enum ClaudeError: LocalizedError {
-    case message(String)
-    var errorDescription: String? {
-        switch self { case .message(let text): return text }
-    }
+    var hasFallback: Bool { self != .haiku }
 }
 
 /// Прямые запросы к Messages API. Официального SDK для Swift нет.
 struct ClaudeClient {
-    struct Reply {
-        let content: [[String: Any]]
-        let stopReason: String
-        let cost: Double
-    }
-
     /// Подменяется в тестах, чтобы не ходить в сеть.
-    var transport: (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
+    var transport: ChatTransport = { try await URLSession.shared.data(for: $0) }
     var pause: (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }
 
-    func send(key: String, model: ClaudeModel, system: String, tools: [[String: Any]],
-              messages: [[String: Any]]) async throws -> Reply {
+    func send(key: String, model: AIModel, system: String, tools: [[String: Any]],
+              messages: [[String: Any]]) async throws -> ChatReply {
         var body: [String: Any] = [
             "model": model.rawValue,
             "max_tokens": 16000,
@@ -70,36 +46,26 @@ struct ClaudeClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
 
         for attempt in 0... {
-            let (data, response) = try await load(request)
+            let (data, response) = try await chatLoad(request, .claude, transport)
             let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let status = response?.statusCode ?? 0
             if status == 200 {
                 guard let content = answer["content"] as? [[String: Any]], let stop = answer["stop_reason"] as? String else {
-                    throw ClaudeError.message("Claude прислал непонятный ответ.")
+                    throw ChatError.message("Claude прислал непонятный ответ.")
                 }
-                return Reply(content: content, stopReason: stop, cost: cost(answer["usage"] as? [String: Any] ?? [:], model))
+                return ChatReply(content: content, stopReason: stop, cost: cost(answer["usage"] as? [String: Any] ?? [:], model))
             }
             let error = answer["error"] as? [String: Any] ?? [:]
             let code = (error["details"] as? [String: Any])?["error_code"] as? String
             let temporary = [429, 500, 502, 503, 504, 529].contains(status) && code != "enforced_spend_limit_reached"
-            guard temporary, attempt < 2 else { throw ClaudeError.message(explain(status, code, error["message"] as? String)) }
-            let asked = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after").flatMap(Double.init)
+            guard temporary, attempt < 2 else { throw ChatError.message(explain(status, code, error["message"] as? String)) }
+            let asked = response?.value(forHTTPHeaderField: "retry-after").flatMap(Double.init)
             try await pause(min(asked ?? pow(2, Double(attempt)), 30))
         }
         throw CancellationError()   // недостижимо: цикл выходит сам
     }
 
-    private func load(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        do {
-            return try await transport(request)
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
-        } catch let error as URLError {
-            throw ClaudeError.message("Нет связи с Claude: \(error.localizedDescription)")
-        }
-    }
-
-    private func cost(_ usage: [String: Any], _ model: ClaudeModel) -> Double {
+    private func cost(_ usage: [String: Any], _ model: AIModel) -> Double {
         func tokens(_ name: String) -> Double { (usage[name] as? NSNumber)?.doubleValue ?? 0 }
         let price = model.price
         let input: Double = tokens("input_tokens") * price.input

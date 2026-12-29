@@ -1,9 +1,9 @@
 import Foundation
 
-/// Команды, которыми Claude меняет проект. Всё, что пришло снаружи, проверяется здесь; сеть и экран сюда не входят.
+/// Команды, которыми чат меняет проект. Всё, что пришло снаружи, проверяется здесь; сеть и экран сюда не входят.
 enum EditorCommands {
     struct Outcome {
-        /// Что ответить Claude.
+        /// Что ответить модели.
         var reply: [String: Any]
         /// Что показать пользователю.
         var note: String
@@ -28,7 +28,7 @@ enum EditorCommands {
         case "update_music": outcome = try updateMusic(args, &draft)
         case "add_color_node": outcome = try addNode(args, &draft)
         case "set_color": outcome = try setColor(args, &draft)
-        default: throw ClaudeError.message("Unknown tool \(name)")
+        default: throw ChatError.message("Unknown tool \(name)")
         }
         try args.checkUnknown()
         project = draft
@@ -44,7 +44,7 @@ enum EditorCommands {
             parts.append("формат \(aspect.rawValue)")
         }
         if let rate = try args.number("frame_rate", 1...240) {
-            guard [24, 30, 60].contains(Int(rate)) else { throw ClaudeError.message("frame_rate must be 24, 30 or 60") }
+            guard [24, 30, 60].contains(Int(rate)) else { throw ChatError.message("frame_rate must be 24, 30 or 60") }
             project.frameRate = Int(rate)
             parts.append("\(Int(rate)) кадров/с")
         }
@@ -52,7 +52,7 @@ enum EditorCommands {
             project.setOutput(output)
             parts.append(output.title)
         }
-        guard !parts.isEmpty else { throw ClaudeError.message("Nothing to change") }
+        guard !parts.isEmpty else { throw ChatError.message("Nothing to change") }
         return Outcome(reply: ["ok": true], note: "Проект: " + parts.joined(separator: ", "))
     }
 
@@ -71,13 +71,13 @@ enum EditorCommands {
         if let points = try args.objects("speed_ramp") {
             let ramp = try points.map { point -> SpeedPoint in
                 guard let time = try point.time("source_time"), let speed = try point.number("speed", SpeedMap.range) else {
-                    throw ClaudeError.message("Every speed_ramp point needs source_time and speed")
+                    throw ChatError.message("Every speed_ramp point needs source_time and speed")
                 }
                 try point.checkUnknown()
                 return SpeedPoint(time: time, speed: speed)
             }.sorted { $0.time < $1.time }
             guard Set(ramp.map(\.time)).count == ramp.count, ramp.count != 1 else {
-                throw ClaudeError.message("speed_ramp needs at least two points with different source_time, or an empty list to remove it")
+                throw ChatError.message("speed_ramp needs at least two points with different source_time, or an empty list to remove it")
             }
             project.update(id) { clip in clip.ramp = ramp.map { SpeedPoint(time: min($0.time, clip.sourceDuration), speed: $0.speed) } }
             parts.append(ramp.isEmpty ? "скорость без кривой" : "скорость по кривой")
@@ -95,7 +95,7 @@ enum EditorCommands {
                     clip.outPoint = to
                 }
             }
-            if let failure { throw ClaudeError.message(failure) }
+            if let failure { throw ChatError.message(failure) }
             parts.append("обрезка")
         }
         if let volume = try args.number("volume", 0...1) {
@@ -117,7 +117,7 @@ enum EditorCommands {
         }
         try applyTransition(args, id, &project, &parts)
         try applyOverlay(args, id, &project, &parts)
-        guard !parts.isEmpty else { throw ClaudeError.message("Nothing to change") }
+        guard !parts.isEmpty else { throw ChatError.message("Nothing to change") }
         return Outcome(reply: changed(project, clip: id), note: "\(title): " + parts.joined(separator: ", "), focus: range(of: id, project))
     }
 
@@ -139,7 +139,7 @@ enum EditorCommands {
         let length = try args.time("transition_duration")
         guard kind != nil || length != nil else { return }
         guard let index = project.clips.firstIndex(where: { $0.id == id }), index > 0 else {
-            throw ClaudeError.message("A transition sits between a main-track clip and the one before it, so the first clip and overlays cannot have one. Overlays use fade_in and fade_out.")
+            throw ChatError.message("A transition sits between a main-track clip and the one before it, so the first clip and overlays cannot have one. Overlays use fade_in and fade_out.")
         }
         if kind == "none" {
             project.clips[index].transition = nil
@@ -157,7 +157,7 @@ enum EditorCommands {
         let start = try args.time("start"), fadeIn = try args.time("fade_in"), fadeOut = try args.time("fade_out")
         guard start != nil || fadeIn != nil || fadeOut != nil else { return }
         guard let index = project.overlays.firstIndex(where: { $0.id == id }) else {
-            throw ClaudeError.message("start, fade_in and fade_out work only for overlays. Main-track clips follow one another: use move_clip.")
+            throw ChatError.message("start, fade_in and fade_out work only for overlays. Main-track clips follow one another: use move_clip.")
         }
         if let start {
             project.overlays[index].start = clamp(start, 0, max(0, project.duration - ProjectStore.minClip))
@@ -176,9 +176,9 @@ enum EditorCommands {
     private static func split(_ args: Arguments, _ project: inout Project) throws -> Outcome {
         let id = try clipID(args.required("id"), project)
         let title = name(of: id, project)
-        guard let time = try args.time("time") else { throw ClaudeError.message("time is required") }
+        guard let time = try args.time("time") else { throw ChatError.message("time is required") }
         guard let right = project.split(id, at: time) else {
-            throw ClaudeError.message("Cannot split there: time must be a timeline time inside the clip, at least 0.1 s from its edges.")
+            throw ChatError.message("Cannot split there: time must be a timeline time inside the clip, at least 0.1 s from its edges.")
         }
         var reply = changed(project, clip: id)
         reply["new_clip"] = describe(project, clip: right)
@@ -188,9 +188,9 @@ enum EditorCommands {
     private static func move(_ args: Arguments, _ project: inout Project) throws -> Outcome {
         let id = try clipID(args.required("id"), project)
         guard let from = project.clips.firstIndex(where: { $0.id == id }) else {
-            throw ClaudeError.message("move_clip is for the main track. Move an overlay with update_clip and start.")
+            throw ChatError.message("move_clip is for the main track. Move an overlay with update_clip and start.")
         }
-        guard let position = try args.number("position", 1...10_000) else { throw ClaudeError.message("position is required") }
+        guard let position = try args.number("position", 1...10_000) else { throw ChatError.message("position is required") }
         let title = name(of: id, project)
         let clip = project.clips.remove(at: from)
         let place = clamp(Int(position) - 1, 0, project.clips.count)
@@ -201,7 +201,7 @@ enum EditorCommands {
     }
 
     private static func delete(_ args: Arguments, _ project: inout Project) throws -> Outcome {
-        guard let ids = try args.strings("ids"), !ids.isEmpty else { throw ClaudeError.message("ids is required") }
+        guard let ids = try args.strings("ids"), !ids.isEmpty else { throw ChatError.message("ids is required") }
         var names: [String] = []
         // Сначала находим всё: если одного номера нет, не удаляем ничего.
         let found = try ids.map { try item($0, project) }
@@ -227,11 +227,11 @@ enum EditorCommands {
 
     private static func setKeyframes(_ args: Arguments, _ project: inout Project) throws -> Outcome {
         let id = try clipID(args.required("id"), project)
-        guard let list = try args.objects("keyframes") else { throw ClaudeError.message("keyframes is required") }
-        guard let clip = describeSource(id, project) else { throw ClaudeError.message("No such clip") }
+        guard let list = try args.objects("keyframes") else { throw ChatError.message("keyframes is required") }
+        guard let clip = describeSource(id, project) else { throw ChatError.message("No such clip") }
         var frames: [Keyframe] = []
         for entry in list {
-            guard let time = try entry.time("time") else { throw ClaudeError.message("Every keyframe needs time") }
+            guard let time = try entry.time("time") else { throw ChatError.message("Every keyframe needs time") }
             var value = Placement()
             try placement(entry)?(&value)
             try entry.checkUnknown()
@@ -239,7 +239,7 @@ enum EditorCommands {
         }
         frames.sort { $0.time < $1.time }
         guard Set(frames.map(\.time)).count == frames.count else {
-            throw ClaudeError.message("Two keyframes fall on the same moment. time is timeline time within the clip.")
+            throw ChatError.message("Two keyframes fall on the same moment. time is timeline time within the clip.")
         }
         project.update(id) { $0.keyframes = frames }
         return Outcome(reply: changed(project, clip: id),
@@ -250,10 +250,10 @@ enum EditorCommands {
     // MARK: - Надписи и музыка
 
     private static func addText(_ args: Arguments, _ project: inout Project) throws -> Outcome {
-        guard project.duration > 0 else { throw ClaudeError.message("The project has no clips yet") }
+        guard project.duration > 0 else { throw ChatError.message("The project has no clips yet") }
         let text = try args.required("text")
         guard let start = try args.time("start"), let duration = try args.time("duration") else {
-            throw ClaudeError.message("start and duration are required")
+            throw ChatError.message("start and duration are required")
         }
         var item = TextItem(text: text, start: 0, duration: ticksPerSecond)
         item.start = clamp(start, 0, max(0, project.duration - ProjectStore.minClip))
@@ -266,14 +266,14 @@ enum EditorCommands {
     private static func updateText(_ args: Arguments, _ project: inout Project) throws -> Outcome {
         let wanted = try args.required("id")
         guard case .text(let id) = try item(wanted, project), let index = project.texts.firstIndex(where: { $0.id == id }) else {
-            throw ClaudeError.message("\(wanted) is not a text")
+            throw ChatError.message("\(wanted) is not a text")
         }
         var changed = project.texts[index]
         if let text = try args.string("text") { changed.text = text }
         if let start = try args.time("start") { changed.start = clamp(start, 0, max(0, project.duration - ProjectStore.minClip)) }
         if let duration = try args.time("duration") { changed.duration = max(ticksPerSecond / 5, duration) }
         try style(args, &changed)
-        guard changed != project.texts[index] else { throw ClaudeError.message("Nothing to change") }
+        guard changed != project.texts[index] else { throw ChatError.message("Nothing to change") }
         project.texts[index] = changed
         return Outcome(reply: ["ok": true, "text": describe(changed)], note: "Надпись «\(changed.text.prefix(30))» изменена", focus: changed.start..<changed.end)
     }
@@ -291,19 +291,19 @@ enum EditorCommands {
     private static func updateMusic(_ args: Arguments, _ project: inout Project) throws -> Outcome {
         let wanted = try args.required("id")
         guard case .music(let id) = try item(wanted, project), let index = project.music.firstIndex(where: { $0.id == id }) else {
-            throw ClaudeError.message("\(wanted) is not music")
+            throw ChatError.message("\(wanted) is not music")
         }
         var changed = project.music[index]
         if let start = try args.time("start") { changed.start = clamp(start, 0, max(0, project.duration - ProjectStore.minClip)) }
         let from = clamp(try args.time("source_in") ?? changed.inPoint, 0, changed.sourceDuration)
         let to = clamp(try args.time("source_out") ?? changed.outPoint, 0, changed.sourceDuration)
-        guard to - from >= ticksPerSecond / 5 else { throw ClaudeError.message("The music would be shorter than 0.2 s") }
+        guard to - from >= ticksPerSecond / 5 else { throw ChatError.message("The music would be shorter than 0.2 s") }
         changed.inPoint = from
         changed.outPoint = to
         changed.volume = try args.number("volume", 0...1) ?? changed.volume
         if let fade = try args.time("fade_in") { changed.fadeIn = clamp(fade, 0, ticks(5)) }
         if let fade = try args.time("fade_out") { changed.fadeOut = clamp(fade, 0, ticks(5)) }
-        guard changed != project.music[index] else { throw ClaudeError.message("Nothing to change") }
+        guard changed != project.music[index] else { throw ChatError.message("Nothing to change") }
         project.music[index] = changed
         return Outcome(reply: ["ok": true, "music": describe(changed)], note: "Музыка «\(changed.title)» изменена")
     }
@@ -313,9 +313,9 @@ enum EditorCommands {
     private static func addNode(_ args: Arguments, _ project: inout Project) throws -> Outcome {
         let id = try clipID(args.required("id"), project)
         let join = try args.choice("join", Join.self) ?? .serial
-        guard let clip = describeSource(id, project) else { throw ClaudeError.message("No such clip") }
+        guard let clip = describeSource(id, project) else { throw ChatError.message("No such clip") }
         let after = clamp(Int(try args.number("after", 1...1000) ?? Double(clip.nodes.count)), 1, clip.nodes.count) - 1
-        if join != .serial, clip.nodes[after].cst != nil { throw ClaudeError.message("Only a serial node can follow a CST node") }
+        if join != .serial, clip.nodes[after].cst != nil { throw ChatError.message("Only a serial node can follow a CST node") }
         var place = 0
         project.update(id) { place = $0.nodes.insertNode(ColorNode(join: join, strength: join == .layer ? 0.5 : 1), after: after) }
         var reply = changed(project, clip: id)
@@ -325,11 +325,11 @@ enum EditorCommands {
 
     private static func setColor(_ args: Arguments, _ project: inout Project) throws -> Outcome {
         let id = try clipID(args.required("id"), project)
-        guard let clip = describeSource(id, project) else { throw ClaudeError.message("No such clip") }
+        guard let clip = describeSource(id, project) else { throw ChatError.message("No such clip") }
         let index = Int(try args.number("node", 1...1000) ?? 1) - 1
-        guard clip.nodes.indices.contains(index) else { throw ClaudeError.message("The clip has \(clip.nodes.count) node(s)") }
+        guard clip.nodes.indices.contains(index) else { throw ChatError.message("The clip has \(clip.nodes.count) node(s)") }
         var node = clip.nodes[index]
-        guard node.cst == nil else { throw ClaudeError.message("Node \(index + 1) is a CST, it converts color and is not graded. Choose another node.") }
+        guard node.cst == nil else { throw ChatError.message("Node \(index + 1) is a CST, it converts color and is not graded. Choose another node.") }
         node.exposure = try args.number("exposure", -4...4) ?? node.exposure
         node.contrast = try args.number("contrast", 0.5...2) ?? node.contrast
         node.saturation = try args.number("saturation", 0...2) ?? node.saturation
@@ -351,23 +351,23 @@ enum EditorCommands {
             var curve = ToneCurve()
             curve.points = try points.map { point in
                 guard let x = try point.number("x", 0...1), let y = try point.number("y", 0...1) else {
-                    throw ClaudeError.message("Curve points need x and y")
+                    throw ChatError.message("Curve points need x and y")
                 }
                 try point.checkUnknown()
                 return CurvePoint(x: x, y: y)
             }.sorted { $0.x < $1.x }
             let gaps = zip(curve.points, curve.points.dropFirst()).map { $1.x - $0.x }
             guard curve.points.count >= 2, gaps.allSatisfy({ $0 >= 0.01 }) else {
-                throw ClaudeError.message("The curve needs at least two points with different x")
+                throw ChatError.message("The curve needs at least two points with different x")
             }
             node.curves.master = curve
         }
-        guard node != clip.nodes[index] else { throw ClaudeError.message("Nothing to change") }
+        guard node != clip.nodes[index] else { throw ChatError.message("Nothing to change") }
         project.update(id) { $0.nodes[index] = node }
         return Outcome(reply: changed(project, clip: id), note: "\(name(of: id, project)): цвет, нода \(index + 1)", focus: range(of: id, project))
     }
 
-    // MARK: - Описание проекта для Claude
+    // MARK: - Описание проекта для модели
 
     /// Значения по умолчанию опущены: они перечислены в инструкции.
     static func summary(_ project: Project, playhead: Int64) -> [String: Any] {
@@ -499,11 +499,11 @@ enum EditorCommands {
         case "m": if let music = project.music.first(where: { tag($0.id) == key }) { return .music(music.id) }
         default: break
         }
-        throw ClaudeError.message("There is no \(wanted) in the project. Call get_project for current ids.")
+        throw ChatError.message("There is no \(wanted) in the project. Call get_project for current ids.")
     }
 
     private static func clipID(_ wanted: String, _ project: Project) throws -> Clip.ID {
-        guard case .clip(let id) = try item(wanted, project) else { throw ClaudeError.message("\(wanted) is not a clip or overlay") }
+        guard case .clip(let id) = try item(wanted, project) else { throw ChatError.message("\(wanted) is not a clip or overlay") }
         return id
     }
 
@@ -528,7 +528,7 @@ enum EditorCommands {
     private static func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
 }
 
-/// Входные данные команды. Ошибки читает Claude и исправляется сам, поэтому они на английском и с подсказкой.
+/// Входные данные команды. Ошибки читает модель и исправляется сама, поэтому они на английском и с подсказкой.
 final class Arguments {
     private let values: [String: Any]
     private var used: Set<String> = []
@@ -544,10 +544,10 @@ final class Arguments {
     func number(_ key: String, _ range: ClosedRange<Double>? = nil) throws -> Double? {
         guard let found = value(key) else { return nil }
         guard let number = found as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else {
-            throw ClaudeError.message("\(key) must be a number")
+            throw ChatError.message("\(key) must be a number")
         }
         if let range, !range.contains(number.doubleValue) {
-            throw ClaudeError.message("\(key) must be between \(range.lowerBound) and \(range.upperBound)")
+            throw ChatError.message("\(key) must be between \(range.lowerBound) and \(range.upperBound)")
         }
         return number.doubleValue
     }
@@ -560,20 +560,20 @@ final class Arguments {
     func flag(_ key: String) throws -> Bool? {
         guard let found = value(key) else { return nil }
         guard let number = found as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-            throw ClaudeError.message("\(key) must be true or false")
+            throw ChatError.message("\(key) must be true or false")
         }
         return number.boolValue
     }
 
     func string(_ key: String, oneOf options: [String]? = nil) throws -> String? {
         guard let found = value(key) else { return nil }
-        guard let text = found as? String else { throw ClaudeError.message("\(key) must be a string") }
-        if let options, !options.contains(text) { throw ClaudeError.message("\(key) must be one of: \(options.joined(separator: ", "))") }
+        guard let text = found as? String else { throw ChatError.message("\(key) must be a string") }
+        if let options, !options.contains(text) { throw ChatError.message("\(key) must be one of: \(options.joined(separator: ", "))") }
         return text
     }
 
     func required(_ key: String) throws -> String {
-        guard let text = try string(key), !text.isEmpty else { throw ClaudeError.message("\(key) is required") }
+        guard let text = try string(key), !text.isEmpty else { throw ChatError.message("\(key) is required") }
         return text
     }
 
@@ -583,25 +583,25 @@ final class Arguments {
 
     func strings(_ key: String) throws -> [String]? {
         guard let found = value(key) else { return nil }
-        guard let list = found as? [String] else { throw ClaudeError.message("\(key) must be a list of strings") }
+        guard let list = found as? [String] else { throw ChatError.message("\(key) must be a list of strings") }
         return list
     }
 
     func object(_ key: String) throws -> Arguments? {
         guard let found = value(key) else { return nil }
-        guard let fields = found as? [String: Any] else { throw ClaudeError.message("\(key) must be an object") }
+        guard let fields = found as? [String: Any] else { throw ChatError.message("\(key) must be an object") }
         return Arguments(fields)
     }
 
     func objects(_ key: String) throws -> [Arguments]? {
         guard let found = value(key) else { return nil }
-        guard let list = found as? [[String: Any]] else { throw ClaudeError.message("\(key) must be a list of objects") }
+        guard let list = found as? [[String: Any]] else { throw ChatError.message("\(key) must be a list of objects") }
         return list.map(Arguments.init)
     }
 
     /// Незнакомое поле — почти всегда опечатка: лучше сказать, чем молча пропустить.
     func checkUnknown() throws {
         let extra = Set(values.keys).subtracting(used).sorted()
-        if !extra.isEmpty { throw ClaudeError.message("Unknown parameters: \(extra.joined(separator: ", "))") }
+        if !extra.isEmpty { throw ChatError.message("Unknown parameters: \(extra.joined(separator: ", "))") }
     }
 }

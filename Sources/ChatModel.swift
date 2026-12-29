@@ -2,11 +2,11 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// Разговор с Claude: отправляет сообщения, выполняет команды, хранит историю в памяти до закрытия приложения.
+/// Разговор с Claude или Gemini: отправляет сообщения, выполняет команды, хранит историю в памяти до закрытия приложения.
 @MainActor
 final class ChatModel: ObservableObject {
     struct Entry: Identifiable, Equatable {
-        enum Kind { case user, claude, action, problem }
+        enum Kind { case user, answer, action, problem }
         let id = UUID()
         let kind: Kind
         let text: String
@@ -14,28 +14,34 @@ final class ChatModel: ObservableObject {
 
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var busy = false
-    /// Можно ли продолжить прерванный ответ без нового сообщения.
-    @Published private(set) var canRetry = false
+    /// Служба просит подождать: на бесплатном тарифе лимит на минуту невелик.
+    @Published private(set) var waiting = false
+    /// Прерван ли ответ, который можно продолжить без нового сообщения.
+    @Published private var canRetry = false
     @Published private(set) var spent = 0.0
-    @Published private(set) var hasKey = Keychain.key != nil
+    @Published private var keys = Set(ChatService.allCases.filter { Keychain.key($0) != nil })
 
     var client = ClaudeClient()
+    var gemini = GeminiClient()
     /// История для API. Только дополняется: изменённую историю Claude отклоняет.
     private(set) var messages: [[String: Any]] = []
+    /// С кем идёт этот разговор. Чужую историю другая служба не примет.
+    private var service = ChatService.claude
     private var work: Task<Void, Never>?
-    private static let stepLimit = 30
 
     // MARK: - Ключ
 
-    func saveKey(_ key: String) throws {
-        try Keychain.save(key.trimmingCharacters(in: .whitespacesAndNewlines))
-        hasKey = true
+    func hasKey(_ service: ChatService) -> Bool { keys.contains(service) }
+
+    func saveKey(_ key: String, for service: ChatService) throws {
+        try Keychain.save(key.trimmingCharacters(in: .whitespacesAndNewlines), for: service)
+        keys.insert(service)
     }
 
-    func deleteKey() {
-        Keychain.delete()
-        hasKey = false
-        reset()
+    func deleteKey(_ service: ChatService) {
+        Keychain.delete(service)
+        keys.remove(service)
+        if service == self.service { reset() }
     }
 
     func reset() {
@@ -48,8 +54,12 @@ final class ChatModel: ObservableObject {
 
     // MARK: - Разговор
 
-    func send(_ text: String, model: ClaudeModel, mayLook: Bool, store: ProjectStore, player: PlayerModel) {
+    func send(_ text: String, model: AIModel, mayLook: Bool, store: ProjectStore, player: PlayerModel) {
         guard !busy else { return }
+        if model.service != service {
+            messages = []
+            service = model.service
+        }
         entries.append(Entry(kind: .user, text: text))
         let snapshot = Self.json(EditorCommands.summary(store.project, playhead: player.time))
         let content = [["type": "text", "text": "<project>\(snapshot)</project>"], ["type": "text", "text": text]]
@@ -57,14 +67,27 @@ final class ChatModel: ObservableObject {
         run(model: model, mayLook: mayLook, store: store, player: player)
     }
 
-    func retry(model: ClaudeModel, mayLook: Bool, store: ProjectStore, player: PlayerModel) {
-        guard !busy, canRetry else { return }
+    /// После смены службы можно продолжить, только если на просьбу ещё никто не начал отвечать.
+    func canRetry(with model: AIModel) -> Bool { canRetry && (model.service == service || unanswered != nil) }
+
+    private var unanswered: [String: Any]? {
+        guard let last = messages.last, last["role"] as? String == "user",
+              let blocks = last["content"] as? [[String: Any]], blocks.first?["type"] as? String == "text" else { return nil }
+        return last
+    }
+
+    func retry(model: AIModel, mayLook: Bool, store: ProjectStore, player: PlayerModel) {
+        guard !busy, canRetry(with: model) else { return }
+        if model.service != service {
+            messages = [unanswered].compactMap { $0 }
+            service = model.service
+        }
         run(model: model, mayLook: mayLook, store: store, player: player)
     }
 
     func stop() { work?.cancel() }
 
-    private func run(model: ClaudeModel, mayLook: Bool, store: ProjectStore, player: PlayerModel) {
+    private func run(model: AIModel, mayLook: Bool, store: ProjectStore, player: PlayerModel) {
         busy = true
         canRetry = false
         work = Task {
@@ -81,12 +104,12 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    private func answer(_ model: ClaudeModel, _ mayLook: Bool, _ store: ProjectStore, _ player: PlayerModel) async throws {
-        guard let key = Keychain.key else { throw ClaudeError.message("Нет ключа API.") }
+    private func answer(_ model: AIModel, _ mayLook: Bool, _ store: ProjectStore, _ player: PlayerModel) async throws {
+        guard let key = Keychain.key(service) else { throw ChatError.message("Нет ключа API.") }
         // Все правки ответа — одна запись в истории отмены.
         var saved = false
-        for _ in 0..<Self.stepLimit {
-            let reply = try await client.send(key: key, model: model, system: ClaudeTools.system, tools: ClaudeTools.all, messages: messages)
+        for _ in 0..<service.stepLimit {
+            let reply = try await ask(model, key, mayLook)
             try Task.checkCancellation()
             spent += reply.cost
             switch reply.stopReason {
@@ -105,20 +128,44 @@ final class ChatModel: ObservableObject {
                 show(reply.content)
                 return
             case "refusal":
-                throw ClaudeError.message("Claude отказался отвечать на этот запрос. Переформулируйте его или начните новый чат.")
+                throw ChatError.message("\(service.title) отказался отвечать на этот запрос. Переформулируйте его или начните новый чат.")
             case "max_tokens":
-                throw ClaudeError.message("Ответ получился слишком длинным. Попросите сделать меньше за один раз.")
+                throw ChatError.message("Ответ получился слишком длинным. Попросите сделать меньше за один раз.")
             default:
-                throw ClaudeError.message("Claude остановился: \(reply.stopReason).")
+                throw ChatError.message("\(service.title) остановился: \(reply.stopReason).")
             }
         }
-        throw ClaudeError.message("Claude сделал \(Self.stepLimit) шагов и не закончил. Нажмите «Продолжить», если всё идёт как надо.")
+        throw ChatError.message("\(service.title) сделал \(service.stepLimit) шагов и не закончил. Нажмите «Продолжить», если всё идёт как надо.")
+    }
+
+    private func ask(_ model: AIModel, _ key: String, _ mayLook: Bool) async throws -> ChatReply {
+        switch model.service {
+        case .claude:
+            var client = self.client
+            client.pause = announced(client.pause)
+            // Набор команд для Claude постоянный: от этого зависят кэш и проверка истории.
+            return try await client.send(key: key, model: model, system: ChatTools.system, tools: ChatTools.all, messages: messages)
+        case .gemini:
+            var gemini = self.gemini
+            gemini.pause = announced(gemini.pause)
+            // Без кадров нет и команды: отказ в просмотре стоил бы запроса из дневного лимита.
+            return try await gemini.send(key: key, model: model, system: mayLook ? ChatTools.system : ChatTools.blindSystem,
+                                         tools: mayLook ? ChatTools.all : ChatTools.blindTools, messages: messages)
+        }
+    }
+
+    private func announced(_ pause: @escaping (Double) async throws -> Void) -> (Double) async throws -> Void {
+        { @MainActor [weak self] seconds in
+            self?.waiting = true
+            defer { self?.waiting = false }
+            try await pause(seconds)
+        }
     }
 
     private func show(_ content: [[String: Any]]) {
         let text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
             .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty { entries.append(Entry(kind: .claude, text: text)) }
+        if !text.isEmpty { entries.append(Entry(kind: .answer, text: text)) }
     }
 
     // MARK: - Команды
@@ -133,11 +180,11 @@ final class ChatModel: ObservableObject {
             case "get_project":
                 result["content"] = Self.json(EditorCommands.summary(store.project, playhead: player.time))
             case "view_frame":
-                guard mayLook else { throw ClaudeError.message("The user has turned off frame viewing in the chat settings. Work without it and mention this if the picture matters.") }
+                guard mayLook else { throw ChatError.message("The user has turned off frame viewing in the chat settings. Work without it and mention this if the picture matters.") }
                 let args = Arguments(input)
-                guard let time = try args.time("time") else { throw ClaudeError.message("time is required") }
+                guard let time = try args.time("time") else { throw ChatError.message("time is required") }
                 guard time < store.project.duration else {
-                    throw ClaudeError.message("The video is \(EditorCommands.number(seconds(store.project.duration))) seconds long")
+                    throw ChatError.message("The video is \(EditorCommands.number(seconds(store.project.duration))) seconds long")
                 }
                 let picture = try await Self.frame(store.project, at: time)
                 entries.append(Entry(kind: .action, text: "Посмотрел кадр \(timeLabel(time))"))
@@ -146,11 +193,11 @@ final class ChatModel: ObservableObject {
                 result["content"] = [image]
             case "add_captions":
                 guard let language = try Arguments(input).string("language", oneOf: ["ru-RU", "en-US", "tr-TR"]) else {
-                    throw ClaudeError.message("language is required")
+                    throw ChatError.message("language is required")
                 }
                 let lines = try await Captioner.captions(for: store.project, locale: Locale(identifier: language))
                 try Task.checkCancellation()   // пока шло распознавание, могли открыть другой проект
-                if lines.isEmpty { throw ClaudeError.message("No speech was recognized") }
+                if lines.isEmpty { throw ChatError.message("No speech was recognized") }
                 save(store, &saved)
                 store.edit(checkpoint: false) { project in
                     project.texts.removeAll(where: \.isSubtitle)
@@ -197,7 +244,7 @@ final class ChatModel: ObservableObject {
         generator.requestedTimeToleranceAfter = .zero
         let image = try await generator.image(at: cmTime(time)).image
         guard let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.75) else {
-            throw ClaudeError.message("The frame could not be rendered")
+            throw ChatError.message("The frame could not be rendered")
         }
         return data
     }

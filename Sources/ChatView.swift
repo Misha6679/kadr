@@ -4,26 +4,31 @@ struct ChatView: View {
     @EnvironmentObject private var store: ProjectStore
     @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var chat: ChatModel
-    @AppStorage("claudeModel") private var model = ClaudeModel.opus
-    @AppStorage("claudeMayLook") private var mayLook = true
+    @AppStorage("claudeModel") private var model = AIModel.opus
+    @AppStorage("claudeMayLook") private var claudeMayLook = true
+    /// Бесплатный Gemini оставляет присланное себе, поэтому кадры он получает только с разрешения.
+    @AppStorage("geminiMayLook") private var geminiMayLook = false
     @State private var draft = ""
     @State private var settings = false
     @FocusState private var typing: Bool
 
+    private var mayLook: Binding<Bool> { model.service == .claude ? $claudeMayLook : $geminiMayLook }
+    private var hasKey: Bool { chat.hasKey(model.service) }
+
     var body: some View {
         VStack(spacing: 8) {
             header
-            if !typing || !chat.hasKey { PlayerSurface(player: player.player).frame(height: 210) }
-            if chat.hasKey {
+            if !typing || !hasKey { PlayerSurface(player: player.player).frame(height: 210) }
+            if hasKey {
                 transcript
                 input
             } else {
-                KeyForm()
+                KeyForm(model: $model).id(model.service)
             }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, typing ? 8 : PageMenu.inset)
-        .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: $mayLook) }
+        .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: mayLook) }
     }
 
     private var header: some View {
@@ -42,7 +47,7 @@ struct ChatView: View {
             if chat.spent > 0 {
                 Text(String(format: "≈ $%.3f", chat.spent)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            if chat.hasKey {
+            if hasKey {
                 Button { settings = true } label: { Image(systemName: "gearshape") }
                     .accessibilityLabel("Настройки чата")
                     .padding(.leading, 12)
@@ -63,10 +68,10 @@ struct ChatView: View {
                     if chat.busy {
                         HStack(spacing: 8) {
                             ProgressView()
-                            Text("Claude работает").foregroundStyle(.secondary)
+                            Text(chat.waiting ? "\(model.service.title) просит подождать, лимит на минуту" : "\(model.service.title) работает").foregroundStyle(.secondary)
                         }
-                    } else if chat.canRetry {
-                        Button("Продолжить") { chat.retry(model: model, mayLook: mayLook, store: store, player: player) }
+                    } else if chat.canRetry(with: model) {
+                        Button("Продолжить") { chat.retry(model: model, mayLook: mayLook.wrappedValue, store: store, player: player) }
                             .buttonStyle(.bordered)
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -89,7 +94,7 @@ struct ChatView: View {
                 .background(.blue.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.leading, 40)
-        case .claude:
+        case .answer:
             Text(entry.text).textSelection(.enabled).accessibilityIdentifier("answer")
         case .action:
             Label(entry.text, systemImage: "checkmark")
@@ -136,36 +141,58 @@ struct ChatView: View {
         let message = text
         draft = ""
         typing = false
-        chat.send(message, model: model, mayLook: mayLook, store: store, player: player)
+        chat.send(message, model: model, mayLook: mayLook.wrappedValue, store: store, player: player)
     }
 }
 
-/// Первый запуск: что это, сколько стоит, что отправляется, и поле для ключа.
+/// Нет ключа: выбор службы, сколько стоит, что отправляется, и поле для ключа.
 private struct KeyForm: View {
     @EnvironmentObject private var chat: ChatModel
+    @Binding var model: AIModel
     @State private var key = ""
     @State private var problem: String?
+
+    private var service: ChatService { model.service }
+    private var about: String {
+        switch service {
+        case .claude:
+            return "Напишите, что изменить, и Claude сам поправит монтаж. Нужен ваш ключ Anthropic API. Запросы оплачиваются с баланса API."
+        case .gemini:
+            return "Напишите, что изменить, и Gemini от Google сам поправит монтаж. Ключ бесплатный, карта не нужна, но число запросов в день ограничено. Google разрешает этот доступ с 18 лет."
+        }
+    }
+    private var privacy: String {
+        switch service {
+        case .claude:
+            return "В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата."
+        case .gemini:
+            return "В Google отправляются ваши сообщения и описание проекта: тексты надписей, субтитров и маркеров, названия песен. На бесплатном тарифе Google использует их для улучшения своих продуктов, и их могут читать люди: не пишите личного. Кадры не отправляются, пока вы не включите это в настройках чата."
+        }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Чат с Claude").font(.headline)
-                Text("Напишите, что изменить, и Claude сам поправит монтаж. Нужен ваш ключ Anthropic API: его создают на platform.claude.com в разделе API Keys. Запросы оплачиваются с баланса API.")
-                Text("В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата.")
-                    .foregroundStyle(.secondary)
-                SecureField("Ключ, начинается с sk-ant-", text: $key)
+                Picker("Кто отвечает", selection: Binding(get: { service }, set: { model = $0.models[0] })) {
+                    ForEach(ChatService.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(about)
+                Text(privacy).foregroundStyle(.secondary)
+                Link("Создать ключ на сайте \(service.company)", destination: service.keyPage)
+                SecureField(service == .claude ? "Ключ, начинается с sk-ant-" : "Ключ Gemini API", text: $key)
                     .textFieldStyle(.roundedBorder)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("key")
                 if let problem { Text(problem).foregroundStyle(.orange) }
                 Button("Сохранить ключ") {
-                    do { try chat.saveKey(key) } catch { problem = error.localizedDescription }
+                    do { try chat.saveKey(key, for: service) } catch { problem = error.localizedDescription }
                     key = ""
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!key.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("sk-ant-"))
-                Text("Ключ хранится в Keychain этого iPhone и отправляется только в Anthropic.")
+                .disabled(!service.accepts(key))
+                Text("Ключ хранится в Keychain этого iPhone и отправляется только в \(service.company).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -178,31 +205,47 @@ private struct KeyForm: View {
 private struct ChatSettings: View {
     @EnvironmentObject private var chat: ChatModel
     @Environment(\.dismiss) private var dismiss
-    @Binding var model: ClaudeModel
+    @Binding var model: AIModel
     @Binding var mayLook: Bool
 
     var body: some View {
         NavigationStack {
             Form {
+                models(.claude, title: "Claude, платно", note: "При переходе между Claude и Gemini разговор начинается заново.")
+                models(.gemini, title: "Gemini, бесплатно", note: "Лимит на день у каждой модели свой: кончился у одной, выберите другую.")
                 Section {
-                    Picker("Модель", selection: $model) { ForEach(ClaudeModel.allCases) { Text($0.title).tag($0) } }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                } header: { Text("Модель") }
-                Section {
-                    Toggle("Показывать Claude кадры", isOn: $mayLook)
+                    Toggle("Показывать \(model.service.title) кадры", isOn: $mayLook)
                 } footer: {
-                    Text("Без этого он не видит картинку и правит цвет и композицию вслепую.")
+                    Text(model.service == .claude
+                         ? "Без этого он не видит картинку и правит цвет и композицию вслепую."
+                         : "Без этого он правит цвет и композицию вслепую. На бесплатном тарифе Google оставляет кадры себе, и их могут увидеть люди.")
                 }
                 Section {
                     Button("Начать новый чат") { chat.reset(); dismiss() }
-                    Button("Удалить ключ", role: .destructive) { chat.deleteKey(); dismiss() }
+                    Button("Удалить ключ \(model.service.title)", role: .destructive) { chat.deleteKey(model.service); dismiss() }
+                        .disabled(!chat.hasKey(model.service))
+                        .accessibilityIdentifier("delete-key")
                 }
             }
-            .navigationTitle("Чат с Claude")
+            .navigationTitle("Настройки чата")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() } }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func models(_ service: ChatService, title: String, note: String) -> some View {
+        Section {
+            ForEach(service.models) { item in
+                Button { model = item } label: {
+                    HStack {
+                        Text(item.title).foregroundStyle(.white)
+                        Spacer()
+                        if item == model { Image(systemName: "checkmark") }
+                    }
+                }
+                .accessibilityAddTraits(item == model ? .isSelected : [])
+            }
+        } header: { Text(title) } footer: { Text(note) }
     }
 }

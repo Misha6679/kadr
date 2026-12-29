@@ -166,8 +166,8 @@ final class EngineTests: XCTestCase {
         store.edit { $0.overlays = []; $0.texts = []; $0.music = [] }
         store.add([try await MovieFile(url: try await makeVideo(seconds: 2)).makeClip()])
         let before = store.project
-        try Keychain.save("sk-ant-test")
-        defer { Keychain.delete() }
+        try Keychain.save("sk-ant-test", for: .claude)
+        defer { Keychain.delete(.claude) }
 
         let clip = "c" + EditorCommands.tag(store.project.clips[0].id)
         func call(_ id: String, _ name: String, _ input: [String: Any]) -> [String: Any] {
@@ -190,7 +190,7 @@ final class EngineTests: XCTestCase {
         chat.send("Ускорь", model: .opus, mayLook: true, store: store, player: PlayerModel())
         for _ in 0..<3000 where chat.busy { try await Task.sleep(nanoseconds: 10_000_000) }
 
-        XCTAssertEqual(chat.entries.map(\.kind), [.user, .action, .action, .action, .claude], "\(chat.entries)")
+        XCTAssertEqual(chat.entries.map(\.kind), [.user, .action, .action, .action, .answer], "\(chat.entries)")
         XCTAssertEqual(store.project.clips[0].speed, 2)
         XCTAssertEqual(store.project.texts.map(\.text), ["Hi"])
         XCTAssertEqual(requests.map(\.count), [1, 3, 5])
@@ -206,10 +206,78 @@ final class EngineTests: XCTestCase {
         XCTAssertLessThanOrEqual(max(picture.size.width, picture.size.height), 768)
         let failed = try XCTUnwrap(requests[2][4]["content"] as? [[String: Any]])
         XCTAssertNil(failed[0]["is_error"])
-        XCTAssertEqual(failed[1]["is_error"] as? Bool, true, "ошибка команды возвращается Claude")
+        XCTAssertEqual(failed[1]["is_error"] as? Bool, true, "ошибка команды возвращается модели")
 
         store.undo()
         XCTAssertEqual(store.project, before, "весь ответ отменяется одним нажатием")
+    }
+
+    /// То же с Gemini: свои шаги он получает обратно без изменений, кадр уходит картинкой, без разрешения кадров нет и команды.
+    func testGeminiLoop() async throws {
+        let store = ProjectStore()
+        for old in store.project.clips { store.delete(old.id) }
+        store.edit { $0.overlays = []; $0.texts = []; $0.music = [] }
+        store.add([try await MovieFile(url: try await makeVideo(seconds: 2)).makeClip()])
+        for service in ChatService.allCases { try Keychain.save("test-key", for: service) }
+        defer { ChatService.allCases.forEach(Keychain.delete) }
+
+        let clip = "c" + EditorCommands.tag(store.project.clips[0].id)
+        func call(_ id: String, _ name: String, _ input: [String: Any]) -> [String: Any] {
+            ["type": "function_call", "id": id, "name": name, "arguments": input]
+        }
+        let thought: [String: Any] = ["type": "thought", "signature": "EpoGCpc=/abc"]
+        let first = [thought, call("a1", "update_clip", ["id": clip, "speed": 2]), call("a2", "view_frame", ["time": 0.5])]
+        let second = [thought, call("a3", "split_clip", ["id": clip, "time": 50])]
+        let done: [String: Any] = ["type": "model_output", "content": [["type": "text", "text": "Готово"]]]
+        var answers: [[String: Any]] = [
+            ["status": "requires_action", "steps": first], ["status": "requires_action", "steps": second],
+            ["status": "completed", "steps": [thought, done]], ["status": "completed", "steps": [done]]
+        ]
+        var bodies: [[String: Any]] = []
+        let chat = ChatModel()
+        chat.client.transport = { _ in throw URLError(.notConnectedToInternet) }
+        chat.gemini.transport = { request in
+            bodies.append(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any] ?? [:])
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (try JSONSerialization.data(withJSONObject: answers.removeFirst()), response)
+        }
+        func finish() async throws { for _ in 0..<3000 where chat.busy { try await Task.sleep(nanoseconds: 10_000_000) } }
+
+        // Claude недоступен: просьбу без ответа можно передать Gemini.
+        let player = PlayerModel()
+        chat.send("Ускорь", model: .opus, mayLook: true, store: store, player: player)
+        try await finish()
+        XCTAssertEqual(chat.entries.map(\.kind), [.user, .problem])
+        XCTAssertTrue(chat.canRetry(with: .hydrogen))
+        chat.retry(model: .hydrogen, mayLook: true, store: store, player: player)
+        try await finish()
+
+        XCTAssertEqual(chat.entries.map(\.kind), [.user, .problem, .action, .action, .answer], "\(chat.entries)")
+        XCTAssertEqual(store.project.clips[0].speed, 2)
+        XCTAssertEqual(bodies[0]["store"] as? Bool, false)
+        XCTAssertEqual(bodies[0]["model"] as? String, "gemini-4-hydrogen")
+        let steps = try bodies.map { try XCTUnwrap($0["input"] as? [[String: Any]]) }
+        XCTAssertEqual(steps.map(\.count), [1, 6, 9])
+        XCTAssertEqual(steps[0][0]["type"] as? String, "user_input")
+        XCTAssertEqual(NSArray(array: Array(steps[1][1...3])), NSArray(array: first), "шаги Google возвращаются как есть")
+        XCTAssertEqual(NSArray(array: Array(steps[2][6...7])), NSArray(array: second))
+        let results = Array(steps[1][4...5])
+        XCTAssertEqual(results.map { $0["type"] as? String }, ["function_result", "function_result"])
+        XCTAssertEqual(results.map { $0["call_id"] as? String }, ["a1", "a2"])
+        XCTAssertEqual(results.map { $0["name"] as? String }, ["update_clip", "view_frame"])
+        let image = try XCTUnwrap((results[1]["result"] as? [[String: Any]])?.first)
+        XCTAssertEqual([image["type"] as? String, image["mime_type"] as? String], ["image", "image/jpeg"])
+        XCTAssertNotNil(Data(base64Encoded: image["data"] as? String ?? "").flatMap(UIImage.init(data:)))
+        XCTAssertNil(results[0]["is_error"])
+        XCTAssertEqual(steps[2][8]["is_error"] as? Bool, true, "ошибка команды возвращается модели")
+
+        chat.send("Ещё", model: .flashLite, mayLook: false, store: store, player: player)
+        try await finish()
+        let last = try XCTUnwrap(bodies.last)
+        XCTAssertEqual((last["input"] as? [Any])?.count, 12, "другая модель Gemini продолжает тот же разговор")
+        let names = (last["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        XCTAssertTrue(names.contains("update_clip") && !names.contains("view_frame"))
+        XCTAssertFalse((last["system_instruction"] as? String ?? "view_frame").contains("view_frame"))
     }
 
     // MARK: - Монтаж и экспорт

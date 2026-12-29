@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class ChatTests: XCTestCase {
-    override func tearDown() async throws { Keychain.delete() }
+    override func tearDown() async throws { ChatService.allCases.forEach(Keychain.delete) }
 
     private func sample() -> Project {
         var project = Project()
@@ -113,10 +113,10 @@ final class ChatTests: XCTestCase {
 
     /// Каждое поле из описания инструмента редактор действительно понимает.
     func testToolDefinitionsMatchCommands() throws {
-        XCTAssertTrue(JSONSerialization.isValidJSONObject(ClaudeTools.all))
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(ChatTools.all))
         let project = sample()
         let id = ids(project)
-        for tool in ClaudeTools.all {
+        for tool in ChatTools.all {
             let name = try XCTUnwrap(tool["name"] as? String)
             if ["get_project", "view_frame", "add_captions"].contains(name) { continue }
             let schema = try XCTUnwrap(tool["input_schema"] as? [String: Any])
@@ -139,13 +139,18 @@ final class ChatTests: XCTestCase {
     // MARK: - Ключ и сеть
 
     func testKeychain() throws {
-        Keychain.delete()
-        XCTAssertNil(Keychain.key)
-        try Keychain.save("sk-ant-one")
-        try Keychain.save("sk-ant-two")
-        XCTAssertEqual(Keychain.key, "sk-ant-two")
-        Keychain.delete()
-        XCTAssertNil(Keychain.key)
+        Keychain.delete(.claude)
+        XCTAssertNil(Keychain.key(.claude))
+        try Keychain.save("sk-ant-one", for: .claude)
+        try Keychain.save("sk-ant-two", for: .claude)
+        try Keychain.save("google", for: .gemini)
+        XCTAssertEqual(Keychain.key(.claude), "sk-ant-two")
+        Keychain.delete(.claude)
+        XCTAssertNil(Keychain.key(.claude))
+        XCTAssertEqual(Keychain.key(.gemini), "google", "ключи служб не мешают друг другу")
+        XCTAssertFalse(ChatService.claude.accepts("AIzaSomething"))
+        XCTAssertFalse(ChatService.gemini.accepts("sk-ant-api03-something"))
+        XCTAssertTrue(ChatService.gemini.accepts(" AIzaSomething\n") && ChatService.gemini.accepts("AQ.Something"))
     }
 
     func testRequestAndErrors() async throws {
@@ -160,7 +165,7 @@ final class ChatTests: XCTestCase {
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: status == 429 ? ["retry-after": "3"] : nil)!
             return (try JSONSerialization.data(withJSONObject: body), response)
         }
-        func send(_ model: ClaudeModel = .opus) async throws -> ClaudeClient.Reply {
+        func send(_ model: AIModel = .opus) async throws -> ChatReply {
             try await client.send(key: "sk-ant-x", model: model, system: "s", tools: [], messages: [["role": "user", "content": "hi"]])
         }
         let good: [String: Any] = ["stop_reason": "end_turn", "content": [["type": "text", "text": "ok"]],
@@ -191,5 +196,86 @@ final class ChatTests: XCTestCase {
                 XCTAssertTrue(error.localizedDescription.contains(word), "\(status): \(error.localizedDescription)")
             }
         }
+    }
+
+    // MARK: - Gemini
+
+    /// Команды описаны так, как их точно понимает Google: без пустых и незнакомых ему полей.
+    func testGeminiTools() throws {
+        let tools = ChatTools.all.map(GeminiClient.tool)
+        XCTAssertEqual(tools.count, ChatTools.all.count)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(tools))
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: tools), as: UTF8.self)
+        for word in ["additionalProperties", "input_schema", "\"required\":[]"] { XCTAssertFalse(text.contains(word), word) }
+        XCTAssertTrue(tools.allSatisfy { $0["type"] as? String == "function" })
+        XCTAssertNil(tools.first { $0["name"] as? String == "get_project" }?["parameters"])
+        let project = tools.first { $0["name"] as? String == "set_project" }?["parameters"] as? [String: Any]
+        let rate = try XCTUnwrap((project?["properties"] as? [String: Any])?["frame_rate"] as? [String: Any])
+        XCTAssertNil(rate["enum"])
+        XCTAssertEqual(rate["description"] as? String, "Frames per second, one of: 24, 30, 60")
+
+        XCTAssertTrue(ChatTools.system.contains("view_frame"))
+        XCTAssertFalse(ChatTools.blindSystem.contains("view_frame"), "без кадров о них не напоминаем")
+        XCTAssertEqual(ChatTools.blindTools.count, ChatTools.all.count - 1)
+    }
+
+    func testGeminiErrors() async throws {
+        var answers: [(Int, Any)] = []
+        var requests: [URLRequest] = []
+        var pauses: [Double] = []
+        var client = GeminiClient()
+        client.pause = { pauses.append($0) }
+        client.transport = { request in
+            requests.append(request)
+            let (status, body) = answers.removeFirst()
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            return (try JSONSerialization.data(withJSONObject: body), response)
+        }
+        func send() async throws -> ChatReply {
+            try await client.send(key: "google-key", model: .hydrogen, system: "s", tools: [],
+                                  messages: [["role": "user", "content": [["type": "text", "text": "hi"]]]])
+        }
+        func new(_ code: String, _ message: String) -> Any { ["error": ["code": code, "message": message]] }
+        /// Так на самом деле отвечает сервер на неверный ключ: списком и с числовым кодом.
+        func old(_ code: Int, _ message: String, _ detail: [String: Any]) -> Any {
+            [["error": ["code": code, "message": message, "details": [detail]] as [String: Any]]]
+        }
+        let good: [String: Any] = ["status": "completed", "steps": [["type": "model_output", "content": [["type": "text", "text": "ok"]]]]]
+
+        answers = [(429, new("rate_limit_exceeded", "Please retry in 23.5s.")), (429, new("rate_limit_exceeded", "Slow down")),
+                   (429, old(429, "Quota", ["retryDelay": "7s"])), (200, good)]
+        let reply = try await send()
+        XCTAssertEqual(reply.stopReason, "end_turn")
+        XCTAssertEqual(pauses, [23.5, 20, 7], "ждём, сколько просит сервер, иначе 20 секунд")
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "x-goog-api-key"), "google-key")
+        XCTAssertEqual(requests[0].url?.absoluteString, "https://generativelanguage.googleapis.com/v1beta/interactions", "ключа в адресе нет")
+
+        let cases: [(Int, Any, String)] = [
+            (429, new("quota_exceeded", "Daily quota"), "на сегодня закончились"),
+            (429, old(429, "Quota", ["quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"]), "на сегодня закончились"),
+            (400, old(400, "API key not valid. Please pass a valid API key.", ["reason": "API_KEY_INVALID"]), "Ключ не подошёл"),
+            (401, new("authentication", "Bad key"), "Ключ не подошёл"),
+            (403, old(403, "Denied", ["reason": "FREE_TIER_VERIFICATION_REQUIRED"]), "подтвердить аккаунт"),
+            (404, new("model_not_found", "No such model"), "модель недоступна"),
+            (400, new("safety", "Blocked"), "Переформулируйте"),
+            (400, new("invalid_request", "Unknown field at tools[3]"), "Unknown field at tools[3]")
+        ]
+        for (status, body, words) in cases {
+            answers = [(status, body)]
+            pauses = []
+            do {
+                _ = try await send()
+                XCTFail("\(status) должен дать ошибку")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains(words), "\(status): \(error.localizedDescription)")
+            }
+            XCTAssertTrue(pauses.isEmpty && answers.isEmpty, "повтор не поможет: \(words)")
+        }
+
+        let call: [String: Any] = ["type": "function_call", "id": "1", "name": "get_project", "arguments": [String: Any]()]
+        let half: [String: Any] = ["status": "incomplete", "steps": [call]]
+        answers = [(200, half)]
+        let cut = try await send()
+        XCTAssertEqual(cut.stopReason, "max_tokens", "команды из оборванного ответа не выполняются")
     }
 }
