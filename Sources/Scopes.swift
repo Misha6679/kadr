@@ -1,5 +1,6 @@
 import CoreImage
 import CoreVideo
+import simd
 import SwiftUI
 
 /// Считает скоп по кадрам, которые компоновщик уже отдал на экран. Работает только пока скоп открыт.
