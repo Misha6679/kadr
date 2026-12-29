@@ -986,10 +986,23 @@ final class EngineTests: XCTestCase {
         try XCTSkipIf(ShaderEngine.shared.device == nil, "в этом симуляторе нет Metal")
         var failed: [String] = []
         for item in stride(from: 0, to: catalog.count, by: 20).map({ catalog[$0] }) {
-            let (data, _) = try await URLSession.shared.data(from: try XCTUnwrap(item.url))
+            let data = try await download(try XCTUnwrap(item.url))
             do { _ = try ShaderEngine.shared.compile(String(decoding: data, as: UTF8.self)) } catch { failed.append("\(item.name): \(error.localizedDescription)") }
         }
         XCTAssertEqual(failed, [])
+    }
+
+    /// GitHub иногда отвечает ошибкой вместо файла: это не повод считать плагин негодным.
+    private func download(_ url: URL) async throws -> Data {
+        var status = 0
+        for attempt in 1...4 {
+            if let (data, response) = try? await URLSession.shared.data(from: url) {
+                status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if status == 200 { return data }
+            }
+            try await Task.sleep(nanoseconds: UInt64(attempt) * 5_000_000_000)
+        }
+        throw EditorError.plugin("каталог не ответил, код \(status): \(url.lastPathComponent)")
     }
 
     /// Последним: готовит проект, который откроет UI-тест.

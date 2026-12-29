@@ -36,10 +36,6 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Kadr.app Payload/
           zip -qr Kadr.ipa Payload
-      - uses: actions/upload-artifact@v6
-        with:
-          name: Kadr-ipa
-          path: Kadr.ipa
       # Artifact отдают только после входа в GitHub, а файл из ветки можно скачать без него. В main попадает то, что прошло тесты.
       - name: Publish ipa
         if: github.ref == 'refs/heads/main'
@@ -53,6 +49,10 @@ jobs:
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
           git add . && git commit -qm "Kadr.ipa for $GITHUB_SHA"
           git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" ipa
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Kadr-ipa
+          path: Kadr.ipa
       - name: Show errors
         if: failure()
         run: |
