@@ -83,7 +83,6 @@ final class PlayerModel: ObservableObject {
             let item = AVPlayerItem(asset: timeline.composition)
             item.videoComposition = timeline.videoComposition
             item.audioMix = timeline.audioMix
-            item.audioTimePitchAlgorithm = .spectral
             player.replaceCurrentItem(with: item)
             structure = key
             seek(min(time, project.duration))

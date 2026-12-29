@@ -35,6 +35,15 @@ struct SpeedMap {
         add(length, last.speed)
     }
 
+    /// Скорость на плавной кривой между точками, без разбивки на участки.
+    static func shape(_ points: [SpeedPoint], at time: Int64) -> Double {
+        let points = points.sorted { $0.time < $1.time }
+        guard let after = points.firstIndex(where: { $0.time >= time }) else { return points.last?.speed ?? 1 }
+        guard after > 0 else { return points[0].speed }
+        let a = points[after - 1], b = points[after]
+        return exp2(mix(log2(limited(a.speed)), log2(limited(b.speed)), smooth(Double(time - a.time) / Double(b.time - a.time))))
+    }
+
     private static func limited(_ speed: Double) -> Double { clamp(speed, range.lowerBound, range.upperBound) }
 
     private mutating func add(_ bound: Int64, _ speed: Double) {

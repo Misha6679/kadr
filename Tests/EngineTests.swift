@@ -741,15 +741,66 @@ final class EngineTests: XCTestCase {
             let shown = signal(try await frame(project, at: time), 0.5, 0.5).g
             XCTAssertEqual(shown, expected, accuracy: 8, "доля \(share)")
         }
-        let result = try await Exporter().render(project)
-        let length = try await AVURLAsset(url: result).load(.duration).seconds
-        XCTAssertEqual(length, seconds(project.duration), accuracy: 0.1)
-        var place = 0.1
-        while place < length - 0.25 {
-            let level = try await loudness(result, place, place + 0.15)
-            XCTAssertGreaterThan(level, 0.03, "звук пропал на \(place) с")
-            place += 0.15
+        try await checkSound(project)
+    }
+
+    /// Соседние клипы и наложение с разной скоростью: звук не прерывается на стыках и доходит до конца.
+    func testSpeedKeepsSound() async throws {
+        let clip = try await MovieFile(url: try await addTone(to: try await makeVideo(seconds: 2))).makeClip()
+        let clips = [1.0, 2, 0.5, 3, 0.25].map { speed in
+            var copy = clip
+            copy.id = UUID()
+            copy.speed = speed
+            copy.outPoint = 600
+            return copy
         }
+        try await checkSound(Project(aspect: .horizontal, clips: clips))
+        var quiet = clip
+        quiet.volume = 0
+        var item = Overlay(clip: clip, start: 0)
+        item.clip.id = UUID()
+        // Наложение длиннее основного видео и обрезается по нему.
+        item.clip.ramp = [SpeedPoint(time: 0, speed: 0.4), SpeedPoint(time: clip.outPoint, speed: 1)]
+        XCTAssertGreaterThan(item.clip.duration, clip.duration)
+        try await checkSound(Project(aspect: .horizontal, clips: [quiet], overlays: [item]))
+    }
+
+    /// Собирает только звук проекта (это быстро) и проверяет длину и отсутствие провалов.
+    private func checkSound(_ project: Project, line: UInt = #line) async throws {
+        let timeline = try await Timeline.build(project)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
+        let session = try XCTUnwrap(AVAssetExportSession(asset: timeline.composition, presetName: AVAssetExportPresetAppleM4A))
+        session.audioMix = timeline.audioMix
+        session.outputURL = url
+        session.outputFileType = .m4a
+        await session.export()
+        XCTAssertEqual(session.status, .completed, "\(String(describing: session.error))", line: line)
+        let length = seconds(project.duration)
+        var place = 0.0
+        while place < length - 0.1 {
+            let level = try await loudness(url, place, place + 0.1)
+            XCTAssertGreaterThan(level, 0.1, "звук пропал на \(place) с из \(length)", line: line)
+            place += 0.1
+        }
+    }
+
+    /// Высота тона не меняется вместе со скоростью, на обычной скорости звук остаётся прежним.
+    func testTimeStretch() {
+        let tone = (0..<96000).map { 0.3 * sin(Float($0) * 0.0576) }   // 440 Гц
+        for speed in [0.1, 0.5, 1, 1.7, 4, 10] {
+            let length = Int(min(48000, 90000 / speed))
+            let result = TimeStretch.stretch([tone, tone], length: length) { Double($0) * speed }
+            XCTAssertEqual(result.map(\.count), [length, length])
+            let part = Array(result[0][2048..<(length - 2048)])
+            let crossings = zip(part, part.dropFirst()).filter { ($0 < 0) != ($1 < 0) }.count
+            XCTAssertEqual(Double(crossings) / 2 / Double(part.count) * 48000, 440, accuracy: 12, "скорость \(speed)")
+            for start in stride(from: 0, to: part.count - 960, by: 960) {
+                let level = part[start..<(start + 960)].reduce(0) { max($0, abs($1)) }
+                XCTAssertGreaterThan(level, 0.2, "провал, скорость \(speed), отсчёт \(start)")
+            }
+            if speed == 1 { for index in 2048..<4096 { XCTAssertEqual(result[0][index], tone[index], accuracy: 0.001) } }
+        }
+        XCTAssertEqual(TimeStretch.stretch([[], []], length: 10) { Double($0) }.map(\.count), [10, 10])
     }
 
     // MARK: - Плагины

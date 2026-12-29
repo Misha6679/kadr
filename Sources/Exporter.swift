@@ -43,7 +43,6 @@ final class Exporter: ObservableObject {
         }
         session.videoComposition = timeline.videoComposition
         session.audioMix = timeline.audioMix
-        session.audioTimePitchAlgorithm = .spectral
         session.outputURL = url
         session.outputFileType = .mp4
 

@@ -357,6 +357,8 @@ struct PluginsView: View {
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 if source == .catalog { catalog } else { installed }
             }
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, 4, for: .scrollContent)
             .onChange(of: kind) { _, _ in topic = nil }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Поиск на английском: blur, glitch…")
             .navigationTitle("Плагины")

@@ -428,6 +428,7 @@ struct EditView: View {
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .background(Color(white: 0.11), in: UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18))
+        .background(.black)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("panel")
     }

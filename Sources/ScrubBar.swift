@@ -47,7 +47,7 @@ struct ScrubBar: View {
                     .shadow(color: .black, radius: 1)
                     .offset(x: place - 2)
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)

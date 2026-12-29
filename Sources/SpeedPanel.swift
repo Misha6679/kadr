@@ -41,10 +41,10 @@ struct SpeedPanel: View {
             }
             HStack {
                 ForEach([0.25, 0.5, 1.0, 1.5, 2.0, 4.0], id: \.self) { value in
-                    Button(String(format: "%g×", value)) {
+                    Button {
                         store.checkpoint()
                         store.update(clip.id) { $0.speed = value }
-                    }
+                    } label: { Text(String(format: "%g×", value)).lineLimit(1).fixedSize() }
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -91,8 +91,7 @@ struct SpeedPanel: View {
             HStack {
                 length
                 Spacer()
-                Text("Касание ставит точку, увод вверх или вниз за край убирает").foregroundStyle(.secondary).lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                Text("Уведите точку за край, чтобы убрать").foregroundStyle(.secondary)
             }
             .font(.caption2)
         }
@@ -121,7 +120,6 @@ private struct RampPad: View {
         GeometryReader { geometry in
             let size = geometry.size
             ZStack(alignment: .topLeading) {
-                Rectangle().fill(.white.opacity(0.06))
                 ForEach([0.1, 0.5, 1.0, 2.0, 5.0], id: \.self) { speed in
                     let y = height(speed, size)
                     Path { path in
@@ -131,7 +129,7 @@ private struct RampPad: View {
                     .stroke(.white.opacity(speed == 1 ? 0.4 : 0.12), lineWidth: 1)
                     if speed != 0.1 {
                         Text(String(format: "%g×", speed)).font(.system(size: 9)).foregroundStyle(.secondary)
-                            .position(x: 12, y: y - 6)
+                            .position(x: -14, y: y)
                     }
                 }
                 curve(size).stroke(.yellow, lineWidth: 2)
@@ -152,7 +150,7 @@ private struct RampPad: View {
                     }
                 }
             }
-            .contentShape(Rectangle())
+            .contentShape(Rectangle().inset(by: -12))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .updating($dragging) { _, active, _ in active = true }
@@ -161,7 +159,10 @@ private struct RampPad: View {
             )
             .onChange(of: dragging) { _, active in if !active { held = nil } }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        // Слева место для подписей, справа — чтобы крайняя точка была видна целиком.
+        .padding(.leading, 30)
+        .padding(.trailing, 12)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement()
         .accessibilityLabel("Кривая скорости")
         .accessibilityValue("Точек: \(clip.ramp.count)")
@@ -176,12 +177,10 @@ private struct RampPad: View {
     private func height(_ speed: Double, _ size: CGSize) -> CGFloat { CGFloat((1 - log10(speed)) / 2) * size.height }
 
     private func curve(_ size: CGSize) -> Path {
-        let map = SpeedMap(clip.ramp, length: clip.sourceDuration)
-        return Path { path in
-            for step in 0...80 {
-                let time = Double(clip.inPoint) + span * Double(step) / 80
-                let speed = map.speed(at: Int64(time))
-                let point = CGPoint(x: CGFloat(step) / 80 * size.width, y: height(speed, size))
+        Path { path in
+            for step in 0...120 {
+                let speed = SpeedMap.shape(clip.ramp, at: clip.inPoint + Int64(span * Double(step) / 120))
+                let point = CGPoint(x: CGFloat(step) / 120 * size.width, y: height(speed, size))
                 if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
         }

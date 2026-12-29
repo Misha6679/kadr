@@ -111,12 +111,23 @@ struct Timeline {
         let result = (transform, formats.first.map({ Encoding.of($0) }) ?? .video)
         let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
         let audioRange = try await sourceAudio?.load(.timeRange)
-        for piece in clip.pieces(until: outPoint) {
+        let pieces = clip.pieces(until: outPoint)
+        // Звук с изменённой скоростью готовим сами и кладём одним куском.
+        let stretched = clip.hasRamp || clip.speed != 1
+        if stretched, sourceAudio != nil, let length = pieces.last?.offset.upperBound {
+            let file = AVURLAsset(url: try await RampSound.shared.file(for: clip, length: length),
+                                  options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            if let sound = try await file.loadTracks(withMediaType: .audio).first {
+                let range = CMTimeRange(start: .zero, duration: cmTime(length)).intersection(try await sound.load(.timeRange))
+                try audio.insertTimeRange(range, of: sound, at: cmTime(start))
+            }
+        }
+        for piece in pieces {
             let wanted = CMTimeRange(start: cmTime(piece.source.lowerBound), end: cmTime(piece.source.upperBound))
             let speed = Double(piece.source.count) / Double(piece.offset.count)
             try insert(wanted, limit: videoRange, of: sourceVideo, into: video, at: start + piece.offset.lowerBound,
                        length: Int64(piece.offset.count), speed: speed)
-            if let sourceAudio, let audioRange {
+            if !stretched, let sourceAudio, let audioRange {
                 try insert(wanted, limit: audioRange.intersection(videoRange), of: sourceAudio, into: audio,
                            at: start + piece.offset.lowerBound, length: Int64(piece.offset.count), speed: speed)
             }

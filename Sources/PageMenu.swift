@@ -36,7 +36,7 @@ struct PageMenu: View {
                         ForEach(Page.allCases) { item($0) }
                     }
                     Button { toggle() } label: {
-                        Image(systemName: open ? "chevron.right" : page.icon)
+                        Image(systemName: open ? "chevron.right" : "square.grid.2x2.fill")
                             .font(.system(size: 18, weight: .semibold))
                             .frame(width: 46, height: open ? 58 : 40)
                             .contentShape(Rectangle())
