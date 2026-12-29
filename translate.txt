@@ -1,0 +1,151 @@
+SKIP gl DisplacementMap: extraImage
+SKIP gl LumaWipe: extraImage
+gl: переведено 499, пропущено ["extraImage": 2]
+SKIP isf 3d Rotate: vertex
+SKIP isf Audio Waveform Shape: multipass
+SKIP isf Auto Color Tone: multipass
+SKIP isf Auto Colors Histogram: multipass
+SKIP isf Auto Levels: vertex
+SKIP isf Basic Shape: generator
+SKIP isf Bloom: vertex
+SKIP isf Bordered Box: generator
+SKIP isf Brick Pattern: generator
+SKIP isf Checkerboard: generator
+SKIP isf Chroma Desaturation Mask: multipass
+SKIP isf Chroma Mask: multipass
+SKIP isf Circle Trails: multipass
+SKIP isf Circular Feedback Mask: multipass
+SKIP isf Circular Screen: vertex
+SKIP isf City Lights: vertex
+SKIP isf Color Bars: generator
+SKIP isf Color Blowout: vertex
+SKIP isf Color History: multipass
+SKIP isf Color Organ Polyphonic: generator
+SKIP isf Color Relookup: extraImage
+SKIP isf Color Replacement: multipass
+SKIP isf Color Scales: generator
+SKIP isf Color Schemes: generator
+SKIP isf Color Test Grid: generator
+SKIP isf Comet Tails: multipass
+SKIP isf Corner Colors: generator
+SKIP isf Crop and Feather: multipass
+SKIP isf Cursor Overlay: extraImage
+SKIP isf Cursor: extraImage
+SKIP isf Digital Clock: generator
+SKIP isf Dilate-Fast: multipass
+SKIP isf Dilate: multipass
+SKIP isf Displace: extraImage
+SKIP isf Displacement: extraImage
+SKIP isf Doodler Overlay: multipass
+SKIP isf Doodler: multipass
+SKIP isf Dot Screen: vertex
+SKIP isf Duotone From Histogram: multipass
+SKIP isf Echo Trace: multipass
+SKIP isf Edge Blur: vertex
+SKIP isf Edge Distort: vertex
+SKIP isf Edge Trace: vertex
+SKIP isf Edges: vertex
+SKIP isf Emboss: vertex
+SKIP isf Erode-Fast: multipass
+SKIP isf Erode: multipass
+SKIP isf Etch-a-Sketch: multipass
+SKIP isf FFT Color Lines: sound
+SKIP isf FFT Filled Waveform: sound
+SKIP isf FFT Spectrogram: multipass
+SKIP isf Fast Blur: vertex
+SKIP isf FastMosh: vertex
+SKIP isf Flipbook: multipass
+SKIP isf Freeze Frame: multipass
+SKIP isf Ghosting: multipass
+SKIP isf Glitch Shifter: extraImage
+SKIP isf Gloom: vertex
+SKIP isf Glow-Fast: vertex
+SKIP isf Glow: vertex
+SKIP isf Graph Paper: generator
+SKIP isf Grid Warp: generator
+SKIP isf Heart: generator
+SKIP isf Histogram Viewer: extraImage
+SKIP isf HorizVertHold: multipass
+SKIP isf Interlace: multipass
+SKIP isf Inverted Page Curl: vertex
+SKIP isf Key Frame Artifacts: multipass
+SKIP isf Layer Mask: extraImage
+SKIP isf Lens Flare: vertex
+SKIP isf Life: vertex
+SKIP isf Line Group: generator
+SKIP isf Line Screen: vertex
+SKIP isf Linear Gradient: generator
+SKIP isf Lines: generator
+SKIP isf Long Exposure: multipass
+SKIP isf Luma Transition: extraImage
+SKIP isf Micro Buffer RGB: multipass
+SKIP isf Micro Buffer: multipass
+SKIP isf Mirror Edge: vertex
+SKIP isf Motion Heat Map: multipass
+SKIP isf Motion Mask: multipass
+SKIP isf Multi Gradient: extraImage
+SKIP isf Multi Pass Gaussian Blur: vertex
+SKIP isf MultiFrame 2x2: multipass
+SKIP isf MultiFrame 3x3: multipass
+SKIP isf Neon: vertex
+SKIP isf Night Vision: extraImage
+SKIP isf Noise Adapt: multipass
+SKIP isf Noise: generator
+SKIP isf Optical Flow Distort: vertex
+SKIP isf Optical Flow Generator: multipass
+SKIP isf Pattern Glitch: multipass
+SKIP isf Poly Star: generator
+SKIP isf RE RGB Gradient Generator: extraImage
+SKIP isf RGB Strobe: multipass
+SKIP isf RGB Trails 3.0: multipass
+SKIP isf Radial Gradient: generator
+SKIP isf Radial Spectrogram: multipass
+SKIP isf Random Characters: generator
+SKIP isf Random Checkerboard: generator
+SKIP isf Random Freeze: multipass
+SKIP isf Random Lines: generator
+SKIP isf Random Shape Blast: multipass
+SKIP isf Random Shape: generator
+SKIP isf Random Stripes: generator
+SKIP isf Ridgelines: generator
+SKIP isf Rotate: vertex
+SKIP isf Saturation Bleed: vertex
+SKIP isf Shape Morph Feedback Mask: multipass
+SKIP isf Sharpen Luminance: vertex
+SKIP isf Sharpen RGB: vertex
+SKIP isf Shockwave Pulse: multipass
+SKIP isf Simplex Noise: generator
+SKIP isf Sine Warp Gradient: generator
+SKIP isf Sketch: vertex
+SKIP isf Slit Scan: multipass
+SKIP isf Smudged Lens: vertex
+SKIP isf Soft Blur: vertex
+SKIP isf Solid Color: generator
+SKIP isf Sorting Smear: vertex
+SKIP isf Spiral: generator
+SKIP isf Star: generator
+SKIP isf Stripes: generator
+SKIP isf Strobe: multipass
+SKIP isf Stylize Glitch: multipass
+SKIP isf Test Pattern Generator: sound
+SKIP isf Thermal Camera: vertex
+SKIP isf Time Glitch RGB: multipass
+SKIP isf Trail Mask: multipass
+SKIP isf Triangle: generator
+SKIP isf Truchet Tile: generator
+SKIP isf Unsharp Mask: vertex
+SKIP isf VU Meter: generator
+SKIP isf VVMotionBlur 3.0: multipass
+SKIP isf Vertex Manipulator: vertex
+SKIP isf Vertical Tearing: multipass
+SKIP isf Video Snake: multipass
+SKIP isf Waveform Displace: sound
+SKIP isf Worley Cells: generator
+SKIP isf Y-C Time Blur: multipass
+SKIP isf Zooming Feedback: multipass
+SKIP isf v002 Dilate: vertex
+SKIP isf v002 Erode: vertex
+SKIP isf v002 Glitch Analog: extraImage
+SKIP isf v002 Light Leak: vertex
+SKIP isf v002-CRT-Mask: extraImage
+isf: переведено 180, пропущено ["generator": 36, "multipass": 54, "sound": 4, "extraImage": 14, "vertex": 39]

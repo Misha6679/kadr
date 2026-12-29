@@ -1,0 +1,67 @@
+Подошло 658: {('gl-transitions', 'transition'): 491, ('ISF-Files', 'effect'): 108, ('ISF-Files', 'transition'): 59}, не собралось 21
+
+   5 error: variable '…' is used uninitialized whenever '…' condition is false [-Werror,-Wsometimes-uninitialized]
+   5 error: field '…' is uninitialized when used here [-Werror,-Wuninitialized]
+   4 error: call to '…' is ambiguous
+   3 error: value of type '…' (vector of 2 '…' values) is not contextually convertible to '…'
+   1 error: expected '…'
+   1 error: no matching constructor for initialization of '…' (aka '…')
+   1 error: use of undeclared identifier '…'
+   1 error: unknown type name '…'
+
+== gl EdgeGlow
+error: expected ')'
+error: use of undeclared identifier 'c'
+error: use of undeclared identifier 'c'
+== gl FlowDissolve
+error: value of type 'bool __attribute__((ext_vector_type(2)))' (vector of 2 'bool' values) is not contextually convertible to 'bool'
+== gl MotionDrift
+error: value of type 'bool __attribute__((ext_vector_type(2)))' (vector of 2 'bool' values) is not contextually convertible to 'bool'
+== gl RectangleIris
+error: call to 'length' is ambiguous
+== gl Rolls
+error: variable 'theta' is used uninitialized whenever 'if' condition is false [-Werror,-Wsometimes-uninitialized]
+== gl Slides
+error: variable 'xc1' is used uninitialized whenever 'if' condition is false [-Werror,-Wsometimes-uninitialized]
+== gl Subdivide
+error: no matching constructor for initialization of 'metal::float3x3' (aka 'matrix<float, 3, 3>')
+== gl TileBlast
+error: value of type 'bool __attribute__((ext_vector_type(2)))' (vector of 2 'bool' values) is not contextually convertible to 'bool'
+error: value of type 'bool __attribute__((ext_vector_type(2)))' (vector of 2 'bool' values) is not contextually convertible to 'bool'
+error: value of type 'bool __attribute__((ext_vector_type(2)))' (vector of 2 'bool' values) is not contextually convertible to 'bool'
+== isf Circle Crop
+error: field 'progress' is uninitialized when used here [-Werror,-Wuninitialized]
+== isf Circle Warp
+error: variable 'inputPixelColor' is used uninitialized whenever 'if' condition is false [-Werror,-Wsometimes-uninitialized]
+== isf Circle Wrap Distortion
+error: variable 'inputPixelColor' is used uninitialized whenever 'if' condition is false [-Werror,-Wsometimes-uninitialized]
+== isf Linear Blur
+error: call to 'distance' is ambiguous
+== isf Luminance Melt
+error: field 'direction' is uninitialized when used here [-Werror,-Wuninitialized]
+== isf Pixelize
+error: field 'progress' is uninitialized when used here [-Werror,-Wuninitialized]
+error: field 'progress' is uninitialized when used here [-Werror,-Wuninitialized]
+error: field 'steps' is uninitialized when used here [-Werror,-Wuninitialized]
+== isf Poly Glitch
+error: field 'sizeSpread' is uninitialized when used here [-Werror,-Wuninitialized]
+== isf Radial Replicate
+error: use of undeclared identifier '_inputImage_imgRect'
+error: use of undeclared identifier '_inputImage_imgRect'
+error: use of undeclared identifier '_inputImage_imgRect'
+== isf Simple Zoom Transition
+error: field 'zoom_quickness' is uninitialized when used here [-Werror,-Wuninitialized]
+== isf Tiny Date Time Overlay
+error: unknown type name 'uvec2'
+error: unknown type name 'uvec4'
+error: unknown type name 'uvec2'
+== isf VHS Glitch
+error: call to 'distance' is ambiguous
+error: call to 'distance' is ambiguous
+error: call to 'distance' is ambiguous
+== isf cube
+error: call to 'distance' is ambiguous
+error: call to 'distance' is ambiguous
+error: call to 'distance' is ambiguous
+== isf v002 Technicolor
+error: variable 'result' is used uninitialized whenever 'if' condition is false [-Werror,-Wsometimes-uninitialized]
