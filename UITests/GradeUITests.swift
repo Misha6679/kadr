@@ -118,14 +118,16 @@ final class GradeUITests: XCTestCase {
         app.buttons["Все ноды клипа"].tap()
         clips.element(boundBy: 1).tap()
         eventually("второй клип ещё без правок") { nodes.count == 1 }
-        copying.tap()
-        app.buttons["В этот клип"].tap()
-        eventually("граф вставлен во второй клип") { nodes.count >= 2 }
+        // Нажатие в меню на медленной машине теряется: меню остаётся открытым, и нажать надо ещё раз.
+        func paste(_ title: String) {
+            let item = app.buttons[title]
+            if !item.exists { copying.tap() }
+            if item.waitForExistence(timeout: 10) { item.tap() }
+        }
+        retry("граф вставлен во второй клип", { paste("В этот клип") }) { nodes.count >= 2 }
         app.buttons["Отменить"].firstMatch.tap()
         eventually("вставка отменяется") { nodes.count == 1 }
-        copying.tap()
-        app.buttons["Во все клипы сразу"].tap()
-        eventually("граф вставлен во все клипы") { nodes.count >= 2 }
+        retry("граф вставлен во все клипы", { paste("Во все клипы сразу") }) { nodes.count >= 2 }
         clips.element(boundBy: 2).tap()
         eventually("и в наложение") { nodes.count >= 2 }
         sleep(1)
