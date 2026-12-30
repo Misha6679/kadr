@@ -449,6 +449,7 @@ struct NodeEditor: View {
     @State private var zone = Zone.lift
     @State private var channel = Channel.master
     @State private var choosingLut = false
+    @State private var loadingLut = false
 
     private var node: ColorNode { clip.nodes[index] }
 
@@ -478,11 +479,15 @@ struct NodeEditor: View {
         .font(.caption)
         .frame(maxHeight: .infinity, alignment: .top)
         .fileImporter(isPresented: $choosingLut, allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data, .data]) { result in
-            do {
-                let lut = try Lut.imported(from: result.get())
-                edit { $0.lut = lut }
-            } catch {
-                store.errorMessage = error.localizedDescription
+            loadingLut = true
+            Task {
+                defer { loadingLut = false }
+                do {
+                    let lut = try await Lut.imported(from: result.get())
+                    edit { $0.lut = lut }
+                } catch {
+                    store.errorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -569,7 +574,12 @@ struct NodeEditor: View {
 
     private var lut: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let current = node.lut {
+            if loadingLut {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Загружаю LUT. Файл из облака сначала скачивается.").foregroundStyle(.secondary)
+                }
+            } else if let current = node.lut {
                 Text(current.title).font(.footnote.weight(.semibold)).lineLimit(1)
                 row("Сила", \.strength, 0...1)
                 HStack {

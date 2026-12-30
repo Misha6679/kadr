@@ -95,7 +95,8 @@ final class PluginLibrary: ObservableObject {
         let secured = file.startAccessingSecurityScopedResource()
         defer { if secured { file.stopAccessingSecurityScopedResource() } }
         do {
-            let source = try String(contentsOf: file, encoding: .utf8)
+            // В фоне: файл из облака сначала скачивается.
+            let source = try await Task.detached { try String(contentsOf: file, encoding: .utf8) }.value
             let name = file.deletingPathExtension().lastPathComponent
             try await install(source, id: Self.identifier("file", name), title: name)
         } catch {

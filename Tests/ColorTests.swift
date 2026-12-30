@@ -177,7 +177,7 @@ final class ColorTests: XCTestCase {
         }
     }
 
-    func testLut() throws {
+    func testLut() async throws {
         // Таблица 3x3x3, которая меняет местами красный и синий и гасит зелёный вдвое.
         var text = "TITLE \"test\"\n# comment\nLUT_3D_SIZE 3\r\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1.0 1.0 1.0\n\n"
         let steps = [0.0, 0.5, 1.0]
@@ -203,10 +203,37 @@ final class ColorTests: XCTestCase {
         // Файл проходит через медиатеку проекта и читается обратно.
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("Swap.cube")
         try text.write(to: file, atomically: true, encoding: .utf8)
-        let lut = try Lut.imported(from: file)
+        let lut = try await Lut.imported(from: file)
         XCTAssertEqual(lut.title, "Swap")
         let value = run([ColorNode(lut: lut)], .video, [colors[0]])[0]
         check(value, [0.9, 0.3, 0.1], "LUT в ноде", 0.002)
+    }
+
+    /// Пока таблица читается и разбирается, экран продолжает отвечать.
+    @MainActor
+    func testLutDoesNotFreezeScreen() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Big.cube")
+        let rows = (0..<65 * 65 * 65).map { "\(Double($0 % 65) / 64) \(Double($0 / 65 % 65) / 64) \(Double($0 / 4225) / 64)" }
+        try ("LUT_3D_SIZE 65\n" + rows.joined(separator: "\n")).write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let screen = Task { @MainActor in
+            var longest = 0.0, last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                longest = max(longest, Date().timeIntervalSince(last))
+                last = Date()
+            }
+            return longest
+        }
+        await Task.yield()
+        let start = Date()
+        let lut = try await Lut.imported(from: file)
+        let total = Date().timeIntervalSince(start)
+        screen.cancel()
+        let longest = await screen.value
+        print("LUT 65: \(total) с, самая долгая пауза экрана \(longest) с")
+        XCTAssertLessThan(longest, max(0.25, total / 2), "загрузка \(total) с")
+        XCTAssertEqual(lut.title, "Big")
     }
 
     // MARK: - Маски

@@ -25,7 +25,8 @@ struct Lut: Codable, Equatable {
 
     // MARK: - Импорт
 
-    static func imported(from source: URL) throws -> Lut {
+    /// Работает в фоне: файл из облака сначала скачивается, и экран не должен этого ждать.
+    static func imported(from source: URL) async throws -> Lut {
         let secured = source.startAccessingSecurityScopedResource()
         defer { if secured { source.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: source)
@@ -43,8 +44,10 @@ struct Lut: Codable, Equatable {
         var size = 0, isCube = true
         var low = SIMD3<Float>(repeating: 0), high = SIMD3<Float>(repeating: 1)
         var rows: [SIMD3<Float>] = []
-        for line in text.split(whereSeparator: \.isNewline) {
-            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        // По байтам, а не по символам: в обычной таблице 65x65x65 больше 270 тысяч строк.
+        for bytes in text.utf8.split(whereSeparator: { $0 == 10 || $0 == 13 }) {
+            let line = Substring(bytes)
+            let parts = bytes.split(whereSeparator: { $0 == 32 || $0 == 9 }).map { Substring($0) }
             guard let first = parts.first, !first.hasPrefix("#") else { continue }
             let numbers = parts.compactMap { Float($0) }
             if numbers.count == parts.count {
