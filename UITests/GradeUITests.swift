@@ -68,10 +68,9 @@ final class GradeUITests: XCTestCase {
         let picker = app.descendants(matching: .any)["Выбор цвета"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         sleep(2)
-        // Пока кадр не готов, пипетка касание пропускает и ждёт следующего.
-        retry("после пипетки видна маска") {
-            if picker.exists { picker.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4)).tap() }
-        } until: { app.buttons["Скрыть маску"].exists }
+        // Чуть левее середины: там картинка есть и в 16:9, и в 9:16. Касание мимо неё пипетка пропускает.
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4)).tap()
+        eventually("после пипетки видна маска") { app.buttons["Скрыть маску"].exists }
         sleep(3)
         shot("27-picked")
 
