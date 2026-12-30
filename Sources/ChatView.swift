@@ -8,27 +8,31 @@ struct ChatView: View {
     @AppStorage("claudeMayLook") private var claudeMayLook = true
     /// Бесплатный Gemini оставляет присланное себе, поэтому кадры он получает только с разрешения.
     @AppStorage("geminiMayLook") private var geminiMayLook = false
+    /// Без ключа: запрос и ответ пользователь переносит через приложение Claude.
+    @AppStorage("viaClaudeApp") private var viaApp = true
     @State private var draft = ""
     @State private var settings = false
     @FocusState private var typing: Bool
+    @Environment(\.openURL) private var openURL
 
     private var mayLook: Binding<Bool> { model.service == .claude ? $claudeMayLook : $geminiMayLook }
-    private var hasKey: Bool { chat.hasKey(model.service) }
+    private var ready: Bool { viaApp || chat.hasKey(model.service) }
 
     var body: some View {
         VStack(spacing: 8) {
             header
-            if !typing || !hasKey { PlayerSurface(player: player.player).frame(height: 210) }
-            if hasKey {
+            if !typing || !ready { PlayerSurface(player: player.player).frame(height: 210) }
+            if ready {
                 transcript
+                if viaApp, !typing { answerRow }
                 input
             } else {
-                KeyForm(model: $model).id(model.service)
+                KeyForm(model: $model, viaApp: $viaApp).id(model.service)
             }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, typing ? 8 : PageMenu.inset)
-        .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: mayLook) }
+        .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: mayLook, viaApp: $viaApp) }
     }
 
     private var header: some View {
@@ -47,7 +51,7 @@ struct ChatView: View {
             if chat.spent > 0 {
                 Text(String(format: "≈ $%.3f", chat.spent)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            if hasKey {
+            if ready {
                 Button { settings = true } label: { Image(systemName: "gearshape") }
                     .accessibilityLabel("Настройки чата")
                     .padding(.leading, 12)
@@ -68,7 +72,11 @@ struct ChatView: View {
                     if chat.busy {
                         HStack(spacing: 8) {
                             ProgressView()
-                            Text(chat.waiting ? "\(model.service.title) просит подождать, лимит на минуту" : "\(model.service.title) работает").foregroundStyle(.secondary)
+                            Text(status).foregroundStyle(.secondary)
+                        }
+                    } else if viaApp {
+                        if let correction = chat.correction {
+                            Button("Скопировать исправление и открыть Claude") { carry(correction) }.buttonStyle(.bordered)
                         }
                     } else if chat.canRetry(with: model) {
                         Button("Продолжить") { chat.retry(model: model, mayLook: mayLook.wrappedValue, store: store, player: player) }
@@ -84,6 +92,11 @@ struct ChatView: View {
             .onChange(of: chat.busy) { _, _ in withAnimation { proxy.scrollTo("end") } }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private var status: String {
+        if viaApp { return "Применяю правки" }
+        return chat.waiting ? "\(model.service.title) просит подождать, лимит на минуту" : "\(model.service.title) работает"
     }
 
     @ViewBuilder private func row(_ entry: ChatModel.Entry) -> some View {
@@ -109,11 +122,28 @@ struct ChatView: View {
 
     private var hints: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Напишите, что изменить в ролике. Например:").foregroundStyle(.secondary)
+            if viaApp {
+                Text("Напишите, что изменить. Kadr скопирует запрос и откроет Claude: вставьте его там, а готовый ответ скопируйте и вставьте сюда. Ключ не нужен, тратятся лимиты вашей подписки Claude.")
+                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Видео, звук и кадры не отправляются.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(viaApp ? "Например:" : "Напишите, что изменить в ролике. Например:").foregroundStyle(.secondary)
             ForEach(["Убери первые две секунды", "Сделай цвет теплее и чуть контрастнее", "Добавь субтитры на русском",
                      "Поставь плавные переходы между клипами"], id: \.self) { hint in
                 Button(hint) { draft = hint; typing = true }.buttonStyle(.bordered)
             }
+        }
+    }
+
+    /// Системная кнопка вставки: с ней iOS не спрашивает разрешение на чужой буфер обмена.
+    private var answerRow: some View {
+        HStack {
+            Text("Скопировали ответ Claude?").font(.footnote).foregroundStyle(.secondary)
+            Spacer()
+            PasteButton(payloadType: String.self) { strings in
+                Task { @MainActor in chat.paste(strings.joined(separator: "\n"), store: store, player: player) }
+            }
+            .disabled(chat.busy || store.project.clips.isEmpty)
         }
     }
 
@@ -127,9 +157,9 @@ struct ChatView: View {
             if chat.busy {
                 Button { chat.stop() } label: { Image(systemName: "stop.circle.fill") }.accessibilityLabel("Остановить")
             } else {
-                Button { send() } label: { Image(systemName: "arrow.up.circle.fill") }
+                Button { send() } label: { Image(systemName: viaApp ? "arrow.up.forward.circle.fill" : "arrow.up.circle.fill") }
                     .disabled(text.isEmpty || store.project.clips.isEmpty)
-                    .accessibilityLabel("Отправить")
+                    .accessibilityLabel(viaApp ? "Скопировать запрос и открыть Claude" : "Отправить")
             }
         }
         .font(.title2)
@@ -141,7 +171,19 @@ struct ChatView: View {
         let message = text
         draft = ""
         typing = false
-        chat.send(message, model: model, mayLook: mayLook.wrappedValue, store: store, player: player)
+        if viaApp {
+            carry(chat.handOff(message, store: store, player: player))
+        } else {
+            chat.send(message, model: model, mayLook: mayLook.wrappedValue, store: store, player: player)
+        }
+    }
+
+    private func carry(_ prompt: String) {
+        UIPasteboard.general.string = prompt
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-fakeClaude") { return }   // тест остаётся в Kadr
+        #endif
+        openURL(Handoff.link)
     }
 }
 
@@ -149,6 +191,7 @@ struct ChatView: View {
 private struct KeyForm: View {
     @EnvironmentObject private var chat: ChatModel
     @Binding var model: AIModel
+    @Binding var viaApp: Bool
     @State private var key = ""
     @State private var problem: String?
 
@@ -195,6 +238,7 @@ private struct KeyForm: View {
                 Text("Ключ хранится в Keychain этого iPhone и отправляется только в \(service.company).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Button("Без ключа, через приложение Claude") { viaApp = true }
             }
             .font(.footnote)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -207,24 +251,34 @@ private struct ChatSettings: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var model: AIModel
     @Binding var mayLook: Bool
+    @Binding var viaApp: Bool
 
     var body: some View {
         NavigationStack {
             Form {
-                models(.claude, title: "Claude, платно", note: "При переходе между Claude и Gemini разговор начинается заново.")
-                models(.gemini, title: "Gemini, бесплатно", note: "Лимит на день у каждой модели свой: кончился у одной, выберите другую.")
                 Section {
-                    Toggle("Показывать \(model.service.title) кадры", isOn: $mayLook)
-                } footer: {
-                    Text(model.service == .claude
-                         ? "Без этого он не видит картинку и правит цвет и композицию вслепую."
-                         : "Без этого он правит цвет и композицию вслепую. На бесплатном тарифе Google оставляет кадры себе, и их могут увидеть люди.")
+                    choice("Приложение Claude", chosen: viaApp) { viaApp = true }
+                } header: { Text("Claude по подписке") } footer: {
+                    Text("Ключ не нужен, тратятся лимиты вашей подписки. Запрос и ответ вы переносите через буфер обмена.")
+                }
+                models(.claude, title: "Claude по ключу, платно", note: "При переходе между Claude и Gemini разговор начинается заново.")
+                models(.gemini, title: "Gemini по ключу, бесплатно", note: "Лимит на день у каждой модели свой: кончился у одной, выберите другую.")
+                if !viaApp {
+                    Section {
+                        Toggle("Показывать \(model.service.title) кадры", isOn: $mayLook)
+                    } footer: {
+                        Text(model.service == .claude
+                             ? "Без этого он не видит картинку и правит цвет и композицию вслепую."
+                             : "Без этого он правит цвет и композицию вслепую. На бесплатном тарифе Google оставляет кадры себе, и их могут увидеть люди.")
+                    }
                 }
                 Section {
                     Button("Начать новый чат") { chat.reset(); dismiss() }
-                    Button("Удалить ключ \(model.service.title)", role: .destructive) { chat.deleteKey(model.service); dismiss() }
-                        .disabled(!chat.hasKey(model.service))
-                        .accessibilityIdentifier("delete-key")
+                    if !viaApp {
+                        Button("Удалить ключ \(model.service.title)", role: .destructive) { chat.deleteKey(model.service); dismiss() }
+                            .disabled(!chat.hasKey(model.service))
+                            .accessibilityIdentifier("delete-key")
+                    }
                 }
             }
             .navigationTitle("Настройки чата")
@@ -237,15 +291,19 @@ private struct ChatSettings: View {
     private func models(_ service: ChatService, title: String, note: String) -> some View {
         Section {
             ForEach(service.models) { item in
-                Button { model = item } label: {
-                    HStack {
-                        Text(item.title).foregroundStyle(.white)
-                        Spacer()
-                        if item == model { Image(systemName: "checkmark") }
-                    }
-                }
-                .accessibilityAddTraits(item == model ? .isSelected : [])
+                choice(item.title, chosen: !viaApp && item == model) { model = item; viaApp = false }
             }
         } header: { Text(title) } footer: { Text(note) }
+    }
+
+    private func choice(_ title: String, chosen: Bool, _ pick: @escaping () -> Void) -> some View {
+        Button(action: pick) {
+            HStack {
+                Text(title).foregroundStyle(.white)
+                Spacer()
+                if chosen { Image(systemName: "checkmark") }
+            }
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }

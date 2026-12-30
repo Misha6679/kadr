@@ -16,19 +16,24 @@ enum EditorCommands {
         // Меняем копию: ошибка посередине команды не оставит проект наполовину изменённым.
         var draft = project
         let outcome: Outcome
-        switch name {
-        case "set_project": outcome = try setProject(args, &draft)
-        case "update_clip": outcome = try updateClip(args, &draft)
-        case "split_clip": outcome = try split(args, &draft)
-        case "move_clip": outcome = try move(args, &draft)
-        case "delete_items": outcome = try delete(args, &draft)
-        case "set_keyframes": outcome = try setKeyframes(args, &draft)
-        case "add_text": outcome = try addText(args, &draft)
-        case "update_text": outcome = try updateText(args, &draft)
-        case "update_music": outcome = try updateMusic(args, &draft)
-        case "add_color_node": outcome = try addNode(args, &draft)
-        case "set_color": outcome = try setColor(args, &draft)
-        default: throw ChatError.message("Unknown tool \(name)")
+        do {
+            switch name {
+            case "set_project": outcome = try setProject(args, &draft)
+            case "update_clip": outcome = try updateClip(args, &draft)
+            case "split_clip": outcome = try split(args, &draft)
+            case "move_clip": outcome = try move(args, &draft)
+            case "delete_items": outcome = try delete(args, &draft)
+            case "set_keyframes": outcome = try setKeyframes(args, &draft)
+            case "add_text": outcome = try addText(args, &draft)
+            case "update_text": outcome = try updateText(args, &draft)
+            case "update_music": outcome = try updateMusic(args, &draft)
+            case "add_color_node": outcome = try addNode(args, &draft)
+            case "set_color": outcome = try setColor(args, &draft)
+            default: throw ChatError.message("Unknown tool \(name)")
+            }
+        } catch ChatError.unchanged {
+            try args.checkUnknown()   // менять нечего, потому что в названии поля опечатка
+            throw ChatError.unchanged
         }
         try args.checkUnknown()
         project = draft
@@ -52,7 +57,7 @@ enum EditorCommands {
             project.setOutput(output)
             parts.append(output.title)
         }
-        guard !parts.isEmpty else { throw ChatError.message("Nothing to change") }
+        guard !parts.isEmpty else { throw ChatError.unchanged }
         return Outcome(reply: ["ok": true], note: "Проект: " + parts.joined(separator: ", "))
     }
 
@@ -117,7 +122,7 @@ enum EditorCommands {
         }
         try applyTransition(args, id, &project, &parts)
         try applyOverlay(args, id, &project, &parts)
-        guard !parts.isEmpty else { throw ChatError.message("Nothing to change") }
+        guard !parts.isEmpty else { throw ChatError.unchanged }
         return Outcome(reply: changed(project, clip: id), note: "\(title): " + parts.joined(separator: ", "), focus: range(of: id, project))
     }
 
@@ -273,7 +278,7 @@ enum EditorCommands {
         if let start = try args.time("start") { changed.start = clamp(start, 0, max(0, project.duration - ProjectStore.minClip)) }
         if let duration = try args.time("duration") { changed.duration = max(ticksPerSecond / 5, duration) }
         try style(args, &changed)
-        guard changed != project.texts[index] else { throw ChatError.message("Nothing to change") }
+        guard changed != project.texts[index] else { throw ChatError.unchanged }
         project.texts[index] = changed
         return Outcome(reply: ["ok": true, "text": describe(changed)], note: "Надпись «\(changed.text.prefix(30))» изменена", focus: changed.start..<changed.end)
     }
@@ -303,7 +308,7 @@ enum EditorCommands {
         changed.volume = try args.number("volume", 0...1) ?? changed.volume
         if let fade = try args.time("fade_in") { changed.fadeIn = clamp(fade, 0, ticks(5)) }
         if let fade = try args.time("fade_out") { changed.fadeOut = clamp(fade, 0, ticks(5)) }
-        guard changed != project.music[index] else { throw ChatError.message("Nothing to change") }
+        guard changed != project.music[index] else { throw ChatError.unchanged }
         project.music[index] = changed
         return Outcome(reply: ["ok": true, "music": describe(changed)], note: "Музыка «\(changed.title)» изменена")
     }
@@ -362,7 +367,7 @@ enum EditorCommands {
             }
             node.curves.master = curve
         }
-        guard node != clip.nodes[index] else { throw ChatError.message("Nothing to change") }
+        guard node != clip.nodes[index] else { throw ChatError.unchanged }
         project.update(id) { $0.nodes[index] = node }
         return Outcome(reply: changed(project, clip: id), note: "\(name(of: id, project)): цвет, нода \(index + 1)", focus: range(of: id, project))
     }

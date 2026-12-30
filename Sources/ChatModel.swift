@@ -16,6 +16,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var busy = false
     /// Служба просит подождать: на бесплатном тарифе лимит на минуту невелик.
     @Published private(set) var waiting = false
+    /// Новый запрос для приложения Claude, если его команды не подошли.
+    @Published private(set) var correction: String?
     /// Прерван ли ответ, который можно продолжить без нового сообщения.
     @Published private var canRetry = false
     @Published private(set) var spent = 0.0
@@ -28,6 +30,8 @@ final class ChatModel: ObservableObject {
     /// С кем идёт этот разговор. Чужую историю другая служба не примет.
     private var service = ChatService.claude
     private var work: Task<Void, Never>?
+    /// Просьба, ответ на которую ждём из приложения Claude, и разговор до неё.
+    private var asked: (text: String, talk: [String])?
 
     // MARK: - Ключ
 
@@ -50,6 +54,8 @@ final class ChatModel: ObservableObject {
         messages = []
         spent = 0
         canRetry = false
+        correction = nil
+        asked = nil
     }
 
     // MARK: - Разговор
@@ -61,8 +67,7 @@ final class ChatModel: ObservableObject {
             service = model.service
         }
         entries.append(Entry(kind: .user, text: text))
-        let snapshot = Self.json(EditorCommands.summary(store.project, playhead: player.time))
-        let content = [["type": "text", "text": "<project>\(snapshot)</project>"], ["type": "text", "text": text]]
+        let content = [["type": "text", "text": "<project>\(Self.snapshot(store, player))</project>"], ["type": "text", "text": text]]
         messages.append(["role": "user", "content": content])
         run(model: model, mayLook: mayLook, store: store, player: player)
     }
@@ -168,6 +173,90 @@ final class ChatModel: ObservableObject {
         if !text.isEmpty { entries.append(Entry(kind: .answer, text: text)) }
     }
 
+    // MARK: - Через приложение Claude
+
+    /// Запрос, который пользователь сам перенесёт в приложение Claude.
+    func handOff(_ text: String, store: ProjectStore, player: PlayerModel) -> String {
+        let talk = entries.compactMap { entry -> String? in
+            switch entry.kind {
+            case .user: return "Пользователь: \(entry.text)"
+            case .answer: return "Ты: \(entry.text)"
+            default: return nil
+            }
+        }.suffix(6)
+        asked = (text, Array(talk))
+        correction = nil
+        entries.append(Entry(kind: .user, text: text))
+        entries.append(Entry(kind: .action, text: "Запрос скопирован. Вставьте его в Claude, а готовый ответ скопируйте и вставьте сюда"))
+        return Handoff.prompt(text, project: Self.snapshot(store, player), talk: Array(talk))
+    }
+
+    /// Ответ из приложения Claude. Команды применяются все сразу или не применяется ни одна.
+    func paste(_ text: String, store: ProjectStore, player: PlayerModel) {
+        guard !busy else { return }
+        busy = true
+        correction = nil
+        work = Task {
+            defer { busy = false }
+            do {
+                let answer = try Handoff.read(text)
+                try await apply(answer.commands, store, player)
+                if !answer.note.isEmpty { entries.append(Entry(kind: .answer, text: answer.note)) }
+            } catch is CancellationError {
+                if !entries.isEmpty { entries.append(Entry(kind: .problem, text: "Остановлено, проект не изменён.")) }
+            } catch {
+                if let rejection = error as? Handoff.Rejection {
+                    // Kadr могли закрыть, пока открыт Claude: тогда о просьбе говорит только прошлый ответ.
+                    correction = Handoff.prompt(asked?.text ?? "то, что задумано в твоём прошлом ответе", project: Self.snapshot(store, player),
+                                                talk: asked?.talk ?? [], failure: Handoff.correction(text, rejection))
+                }
+                entries.append(Entry(kind: .problem, text: error.localizedDescription))
+            }
+        }
+    }
+
+    private func apply(_ commands: [Handoff.Command], _ store: ProjectStore, _ player: PlayerModel) async throws {
+        let start = store.project
+        var draft = start
+        var names: [String: String] = [:]
+        var notes: [String] = []
+        var focus: Range<Int64>?
+        for (index, command) in commands.enumerated() {
+            if command.name == "add_captions" {
+                let lines: [TextItem]
+                do {
+                    lines = try await Self.captions(command.input, for: draft)
+                } catch let error where !(error is CancellationError) {
+                    throw ChatError.message("Субтитры не получились, проект не изменён: \(error.localizedDescription)")
+                }
+                draft.texts.removeAll(where: \.isSubtitle)
+                draft.texts.append(contentsOf: lines)
+                notes.append("Субтитры, строк: \(lines.count)")
+                continue
+            }
+            do {
+                let outcome = try EditorCommands.run(command.name, Handoff.resolve(command.input, names), on: &draft)
+                notes.append(outcome.note)
+                focus = outcome.focus
+                if let name = command.saveAs, let created = (outcome.reply["new_clip"] ?? outcome.reply["text"]) as? [String: Any] {
+                    names[name] = created["id"] as? String
+                }
+            } catch ChatError.unchanged {
+                continue
+            } catch {
+                throw Handoff.Rejection(reason: "Command \(index + 1) of \(commands.count), \(command.name): \(error.localizedDescription)")
+            }
+        }
+        try Task.checkCancellation()
+        guard store.project == start else {
+            throw ChatError.message("Проект изменился, пока готовились правки. Вставьте ответ ещё раз.")
+        }
+        guard draft != start else { throw ChatError.message("Менять нечего: в проекте уже всё так.") }
+        store.edit { $0 = draft }
+        entries += notes.map { Entry(kind: .action, text: $0) }
+        reveal(focus, player)
+    }
+
     // MARK: - Команды
 
     private func perform(_ block: [String: Any], _ mayLook: Bool, _ store: ProjectStore, _ player: PlayerModel,
@@ -178,7 +267,7 @@ final class ChatModel: ObservableObject {
         do {
             switch name {
             case "get_project":
-                result["content"] = Self.json(EditorCommands.summary(store.project, playhead: player.time))
+                result["content"] = Self.snapshot(store, player)
             case "view_frame":
                 guard mayLook else { throw ChatError.message("The user has turned off frame viewing in the chat settings. Work without it and mention this if the picture matters.") }
                 let args = Arguments(input)
@@ -192,12 +281,7 @@ final class ChatModel: ObservableObject {
                 let image: [String: Any] = ["type": "image", "source": source]
                 result["content"] = [image]
             case "add_captions":
-                guard let language = try Arguments(input).string("language", oneOf: ["ru-RU", "en-US", "tr-TR"]) else {
-                    throw ChatError.message("language is required")
-                }
-                let lines = try await Captioner.captions(for: store.project, locale: Locale(identifier: language))
-                try Task.checkCancellation()   // пока шло распознавание, могли открыть другой проект
-                if lines.isEmpty { throw ChatError.message("No speech was recognized") }
+                let lines = try await Self.captions(input, for: store.project)
                 save(store, &saved)
                 store.edit(checkpoint: false) { project in
                     project.texts.removeAll(where: \.isSubtitle)
@@ -213,11 +297,7 @@ final class ChatModel: ObservableObject {
                     store.edit(checkpoint: false) { $0 = project }
                 }
                 entries.append(Entry(kind: .action, text: outcome.note))
-                if let focus = outcome.focus, !player.isPlaying,
-                   player.time <= focus.lowerBound || player.time >= focus.upperBound {
-                    // Показываем место правки; чуть глубже начала, где надпись уже проявилась.
-                    player.seek(focus.lowerBound + min(ticksPerSecond / 4, (focus.upperBound - focus.lowerBound) / 2))
-                }
+                reveal(outcome.focus, player)
                 result["content"] = Self.json(outcome.reply)
             }
         } catch {
@@ -225,6 +305,22 @@ final class ChatModel: ObservableObject {
             result["content"] = error.localizedDescription
         }
         return result
+    }
+
+    private static func captions(_ input: [String: Any], for project: Project) async throws -> [TextItem] {
+        guard let language = try Arguments(input).string("language", oneOf: ["ru-RU", "en-US", "tr-TR"]) else {
+            throw ChatError.message("language is required")
+        }
+        let lines = try await Captioner.captions(for: project, locale: Locale(identifier: language))
+        try Task.checkCancellation()   // пока шло распознавание, могли открыть другой проект
+        if lines.isEmpty { throw ChatError.message("No speech was recognized") }
+        return lines
+    }
+
+    /// Показывает место правки; чуть глубже начала, где надпись уже проявилась.
+    private func reveal(_ focus: Range<Int64>?, _ player: PlayerModel) {
+        guard let focus, !player.isPlaying, player.time <= focus.lowerBound || player.time >= focus.upperBound else { return }
+        player.seek(focus.lowerBound + min(ticksPerSecond / 4, (focus.upperBound - focus.lowerBound) / 2))
     }
 
     private func save(_ store: ProjectStore, _ saved: inout Bool) {
@@ -247,6 +343,10 @@ final class ChatModel: ObservableObject {
             throw ChatError.message("The frame could not be rendered")
         }
         return data
+    }
+
+    private static func snapshot(_ store: ProjectStore, _ player: PlayerModel) -> String {
+        json(EditorCommands.summary(store.project, playhead: player.time))
     }
 
     static func json(_ value: [String: Any]) -> String {

@@ -136,6 +136,78 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    // MARK: - Через приложение Claude
+
+    private func reply(_ commands: String) -> String { "Готово, проверьте звук.\n\n```json\n{\"commands\": \(commands)}\n```" }
+
+    func testHandoffPrompt() throws {
+        let prompt = Handoff.prompt("Убери паузу", project: "{\"clips\":[]}", talk: ["Пользователь: Привет"])
+        for part in ["<project>{\"clips\":[]}</project>", "Что сделать: Убери паузу", "Пользователь: Привет"] {
+            XCTAssertTrue(prompt.contains(part), part)
+        }
+        for tool in ChatTools.all {
+            let name = try XCTUnwrap(tool["name"] as? String)
+            XCTAssertEqual(prompt.contains("\"name\":\"\(name)\""), !["get_project", "view_frame"].contains(name), name)
+        }
+        XCTAssertThrowsError(try Handoff.read(prompt), "в буфере остался сам запрос") { XCTAssertFalse($0 is Handoff.Rejection) }
+        // Пример из инструкции сам должен быть верным.
+        let example = try XCTUnwrap(Handoff.read(ChatTools.handoff).commands.first)
+        var project = sample()
+        _ = try EditorCommands.run(example.name, example.input, on: &project)
+        XCTAssertEqual(project.texts.count, 2)
+    }
+
+    func testHandoffRead() throws {
+        let answer = try Handoff.read(reply("[{\"name\": \"add_text\", \"input\": {\"text\": \"} \\\" {\"}, \"save_as\": \"a\"}]"))
+        XCTAssertEqual(answer.note, "Готово, проверьте звук.")
+        XCTAssertEqual(answer.commands.map(\.saveAs), ["$a"])
+        XCTAssertEqual(answer.commands[0].input["text"] as? String, "} \" {")
+        XCTAssertEqual(try Handoff.read("{\"commands\":[{\"name\":\"a\",\"input\":{}}]}").note, "", "скопировали только блок кода")
+        XCTAssertThrowsError(try Handoff.read("Какой клип {первый} или второй?")) { XCTAssertFalse($0 is Handoff.Rejection) }
+        let one = "{\"commands\": [{\"name\": \"a\", \"input\": {}}]}"
+        for bad in [String(reply("[{\"name\": \"a\", \"input\": {}}]").dropLast(6)), one + "\n" + one, reply("[]"), reply("[{\"name\": \"a\"}]")] {
+            XCTAssertThrowsError(try Handoff.read(bad), bad) { XCTAssertTrue($0 is Handoff.Rejection, bad) }
+        }
+    }
+
+    /// Правки применяются все сразу и отменяются одним нажатием; из-за одной неверной не применяется ни одна.
+    func testHandoffApplies() async throws {
+        let store = ProjectStore(), player = PlayerModel(), chat = ChatModel()
+        let original = store.project
+        defer { store.edit { $0 = original } }
+        store.edit { $0 = self.sample() }
+        let before = store.project, id = ids(before)
+        func paste(_ text: String) async throws {
+            chat.paste(text, store: store, player: player)
+            for _ in 0..<1000 where chat.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+
+        XCTAssertTrue(chat.handOff("Вырежи третью секунду", store: store, player: player).contains(id.clips[0]))
+        try await paste(reply("""
+        [{"name": "split_clip", "input": {"id": "\(id.clips[0])", "time": 2}, "save_as": "$middle"},
+         {"name": "split_clip", "input": {"id": "$middle", "time": 3}},
+         {"name": "delete_items", "input": {"ids": ["$middle"]}},
+         {"name": "set_color", "input": {"id": "\(id.clips[0])", "saturation": 1}}]
+        """))
+        XCTAssertEqual(chat.entries.map(\.kind), [.user, .action, .action, .action, .action, .answer], "\(chat.entries)")
+        XCTAssertEqual(store.project.clips.map(\.inPoint), [0, 1800, 600])
+        XCTAssertEqual(store.project.clips.map(\.outPoint), [1200, 3000, 1800])
+        XCTAssertNil(chat.correction)
+        store.undo()
+        XCTAssertEqual(store.project, before, "весь ответ отменяется одним нажатием")
+
+        let bad = reply("[{\"name\": \"delete_items\", \"input\": {\"ids\": [\"\(id.text)\"]}}, {\"name\": \"update_clip\", \"input\": {\"id\": \"\(id.clips[0])\", \"speed\": 20}}]")
+        try await paste(bad)
+        XCTAssertEqual(store.project, before)
+        XCTAssertEqual(chat.entries.last?.kind, .problem)
+        let correction = try XCTUnwrap(chat.correction)
+        for part in ["Command 2 of 2, update_clip", bad, "Вырежи третью секунду", id.clips[1]] { XCTAssertTrue(correction.contains(part), part) }
+
+        try await paste(reply("[{\"name\": \"set_color\", \"input\": {\"id\": \"\(id.clips[0])\", \"saturation\": 1}}]"))
+        XCTAssertEqual([chat.entries.last?.text, chat.correction], ["Менять нечего: в проекте уже всё так.", nil])
+        XCTAssertEqual(store.project, before)
+    }
+
     // MARK: - Ключ и сеть
 
     func testKeychain() throws {

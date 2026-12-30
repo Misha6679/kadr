@@ -19,6 +19,8 @@ struct KadrApp: App {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-fakeClaude") { chat.client = .fake }
         #endif
+        // У кого ключ уже есть, остаётся со своей службой; остальным чат сразу доступен через приложение Claude.
+        UserDefaults.standard.register(defaults: ["viaClaudeApp": !ChatService.allCases.contains { chat.hasKey($0) }])
         return chat
     }
 

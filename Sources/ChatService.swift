@@ -50,8 +50,13 @@ enum AIModel: String, CaseIterable, Identifiable {
 
 enum ChatError: LocalizedError {
     case message(String)
+    /// Команда верна, но всё уже так, как она просит.
+    case unchanged
     var errorDescription: String? {
-        switch self { case .message(let text): return text }
+        switch self {
+        case .message(let text): return text
+        case .unchanged: return "Nothing to change"
+        }
     }
 }
 

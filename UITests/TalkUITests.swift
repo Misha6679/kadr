@@ -17,6 +17,16 @@ final class TalkUITests: XCTestCase {
         app.launch()
         openProject(app)
         openPage("chat", app)
+        let message = app.descendants(matching: .any).matching(identifier: "message").firstMatch
+        throughClaudeApp(app, message)
+
+        app.buttons["Настройки чата"].tap()
+        XCTAssertTrue(app.buttons["Приложение Claude"].waitForExistence(timeout: 10))
+        shot("28b-settings-app")
+        app.buttons["Opus 5.6, самая сильная"].tap()
+        if !app.buttons["Начать новый чат"].exists { app.swipeUp() }
+        app.buttons["Начать новый чат"].tap()
+
         let key = app.secureTextFields["key"]
         XCTAssertTrue(key.waitForExistence(timeout: 20))
         app.buttons["Gemini"].firstMatch.tap()
@@ -29,7 +39,6 @@ final class TalkUITests: XCTestCase {
         key.typeText("sk-ant-test")
         app.buttons["Сохранить ключ"].tap()
 
-        let message = app.descendants(matching: .any).matching(identifier: "message").firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         sleep(1)
         shot("31-empty")
@@ -49,5 +58,33 @@ final class TalkUITests: XCTestCase {
         XCTAssertTrue(delete.waitForExistence(timeout: 10))
         delete.tap()
         XCTAssertTrue(key.waitForExistence(timeout: 10), "без ключа снова форма")
+    }
+
+    /// Без ключа: запрос уходит в буфер, а ответ приходит из него системной кнопкой вставки.
+    private func throughClaudeApp(_ app: XCUIApplication, _ message: XCUIElement) {
+        XCTAssertTrue(message.waitForExistence(timeout: 20), "ключ не нужен")
+        sleep(1)
+        shot("28a-app-empty")
+        message.tap()
+        message.typeText("Add a title")
+        app.buttons["Скопировать запрос и открыть Claude"].tap()
+        let actions = app.descendants(matching: .any).matching(identifier: "action")
+        eventually("запрос скопирован") { actions.count == 1 }
+
+        UIPasteboard.general.string = """
+        Добавил надпись вверху. Проверьте, не мешает ли она лицу.
+
+        ```json
+        {"commands": [{"name": "add_text", "input": {"text": "Лето", "start": 0, "duration": 2, "y": 0.3}}]}
+        ```
+        """
+        let paste = app.buttons["Paste"].firstMatch
+        if !paste.waitForExistence(timeout: 10) { print(app.debugDescription) }
+        retry("ответ вставлен", { paste.tap() }) {
+            app.descendants(matching: .any).matching(identifier: "answer").count == 1
+        }
+        XCTAssertEqual(actions.count, 2)
+        sleep(2)
+        shot("28c-app-answer")
     }
 }
