@@ -27,8 +27,8 @@ struct Timeline {
             let start = starts[index]
             let lane = index % 2
             let source = try await place(clip, until: clip.outPoint, at: start, video[lane], audio[lane])
-            let fadeIn = project.transitionLength(at: index)
-            let fadeOut = project.transitionLength(at: index + 1)
+            let half = clip.duration / 2   // затухания не должны наложиться друг на друга
+            let fadeIn = min(half, edge(project, index)), fadeOut = min(half, edge(project, index + 1))
             setLevels(audioLevels[lane], volume: clip.volume, start: start, end: start + clip.duration,
                       fadeIn: fadeIn, fadeOut: fadeOut)
             layers.append(ClipLayer(trackID: video[lane].trackID, transform: source.transform, encoding: source.encoding,
@@ -162,6 +162,18 @@ struct Timeline {
             let target = max(1, Int64((Double(source) / speed).rounded()))
             track.scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: cmTime(target))
         }
+    }
+
+    /// Затухание на стыке перед клипом. Без перехода — сотая секунды, иначе обрыв звука щёлкает.
+    /// Разрез, где исходник продолжается без пропуска, не трогаем.
+    private static func edge(_ project: Project, _ index: Int) -> Int64 {
+        let length = project.transitionLength(at: index)
+        guard length == 0 else { return length }
+        if index > 0, index < project.clips.count {
+            let a = project.clips[index - 1], b = project.clips[index]
+            if a.fileName == b.fileName, a.outPoint == b.inPoint { return 0 }
+        }
+        return ticksPerSecond / 100
     }
 
     private static func setLevels(_ level: AVMutableAudioMixInputParameters, volume: Double, start: Int64, end: Int64,

@@ -671,8 +671,8 @@ final class EngineTests: XCTestCase {
 
     func testCaptionGrouping() {
         let words: [Captioner.Word] = [
-            ("Привет,", 0, 0.4), ("это", 0.4, 0.2), ("новый", 0.6, 0.3), ("ролик.", 0.9, 0.4),
-            ("Поехали", 1.4, 0.5), ("дальше", 3, 0.5)
+            .init("Привет,", 0, 0.4), .init("это", 0.4, 0.2), .init("новый", 0.6, 0.3), .init("ролик.", 0.9, 0.4),
+            .init("Поехали", 1.4, 0.5), .init("дальше", 3, 0.5)
         ]
         let lines = Captioner.group(words, limit: ticks(3.3))
         XCTAssertEqual(lines.map(\.text), ["Привет, это новый ролик.", "Поехали", "дальше"])
@@ -1024,6 +1024,25 @@ final class EngineTests: XCTestCase {
         project.overlays = [project.makeOverlay(small, at: 1500)]
         // Файл версии 0.1: при запуске приложение перенесёт его в список проектов.
         try JSONEncoder().encode(project).write(to: ProjectStore.legacyURL)
+    }
+
+    /// Настоящий файл: разбор читает и картинку, и звук, а второй раз берёт готовое.
+    func testFootageReading() async throws {
+        _ = ProjectStore()
+        let url = try await addTone(to: try await makeVideo(
+            transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 360, ty: 0), seconds: 4))
+        var steps: [Double] = []
+        let footage = try await FootageReader.look(url, step: 0.5, target: 3) { steps.append($0) }
+        XCTAssertEqual([footage.width, footage.height], [360, 640], "размер после поворота")
+        XCTAssertEqual(footage.length, 4, accuracy: 0.1)
+        XCTAssertTrue(footage.hasSound)
+        XCTAssertEqual(footage.pieces.map(\.shot), [0], "\(footage.pieces)")
+        XCTAssertEqual(try XCTUnwrap(footage.pieces.last).to, footage.length, accuracy: 0.01)
+        XCTAssertGreaterThan(steps.count, 4)
+        Library.write(footage, url.lastPathComponent)
+        XCTAssertEqual(Library.read(Footage.self, url.lastPathComponent), footage)
+        let clip = try await MovieFile(url: url).makeClip()
+        XCTAssertEqual(Library.load(for: Project(clips: [clip]), language: "ru-RU").footage.count, 1)
     }
 
     // MARK: - Помощники

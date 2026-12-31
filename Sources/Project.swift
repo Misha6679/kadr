@@ -478,6 +478,8 @@ struct Project: Codable, Equatable {
     var music: [MusicItem] = []
     var frameRate = 30
     var output = Output.sdr
+    /// Все исходники автомонтажа, по образцу на файл: и те, что в ролик не вошли. Из них чат собирает новый вариант.
+    var sources: [Clip] = []
 
     /// Длина перехода перед клипом: не больше половины каждого из соседей.
     func transitionLength(at index: Int) -> Int64 {
@@ -547,6 +549,7 @@ struct Project: Codable, Equatable {
         output = value
         clips = clips.map(matched)
         for index in overlays.indices { overlays[index].clip = matched(overlays[index].clip) }
+        sources = sources.map(matched)
     }
 
     /// Переводит ноды CST клипа с ярким источником (HDR, Log) на формат готового видео.
@@ -593,7 +596,7 @@ struct Project: Codable, Equatable {
         return Overlay(clip: clip, start: start)
     }
 
-    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, overlays, texts, music, frameRate, output }
+    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, overlays, texts, music, frameRate, output, sources }
 }
 
 extension Project {
@@ -607,6 +610,7 @@ extension Project {
         music = try c.decodeIfPresent([MusicItem].self, forKey: .music) ?? []
         frameRate = try c.decodeIfPresent(Int.self, forKey: .frameRate) ?? 30
         output = try c.decodeIfPresent(Output.self, forKey: .output) ?? .sdr
+        sources = try c.decodeIfPresent([Clip].self, forKey: .sources) ?? []
     }
 }
 

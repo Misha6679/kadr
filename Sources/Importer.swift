@@ -44,6 +44,7 @@ enum EditorError: LocalizedError {
     case lut(String)
     case track(String)
     case plugin(String)
+    case footage(String)
 
     var errorDescription: String? {
         switch self {
@@ -55,6 +56,7 @@ enum EditorError: LocalizedError {
         case .lut(let reason): return "LUT не прочитан: \(reason)."
         case .track(let reason): return "Слежение не удалось: \(reason)."
         case .plugin(let reason): return "Плагин не подошёл: \(reason)"
+        case .footage(let reason): return reason
         }
     }
 }

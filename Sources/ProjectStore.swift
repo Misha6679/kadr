@@ -132,7 +132,7 @@ final class ProjectStore: ObservableObject {
         if documents.contains(where: { $0.hasPrefix("project-broken-") || $0 == Self.legacyURL.lastPathComponent }) { return }
         var used: Set<String> = []
         for project in all {
-            let clips = project.clips + project.overlays.map(\.clip)
+            let clips = project.clips + project.overlays.map(\.clip) + project.sources
             used.formUnion(clips.map(\.fileName))
             used.formUnion(clips.flatMap(\.nodes).compactMap { $0.lut?.fileName })
             used.formUnion(project.music.map(\.fileName))
@@ -140,6 +140,7 @@ final class ProjectStore: ObservableObject {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: Self.mediaDirectory.path)) ?? []
         for file in files where !used.contains(file) {
             try? FileManager.default.removeItem(at: Self.mediaDirectory.appendingPathComponent(file))
+            try? FileManager.default.removeItem(at: Library.url(file))
         }
     }
 
@@ -222,6 +223,11 @@ final class ProjectStore: ObservableObject {
         file.name += " копия"
         file.modified = Date()
         store(file)
+    }
+
+    /// Отдельная копия прежнего монтажа: история отмены живёт только до закрытия проекта.
+    func keepCopy(of project: Project, _ note: String) {
+        store(ProjectFile(id: UUID(), name: "\(name) (\(note))", modified: Date(timeIntervalSinceNow: -1), project: project))
     }
 
     /// Видео удалённого проекта уйдут с телефона при следующем запуске, если не нужны другим проектам.

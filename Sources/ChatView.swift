@@ -10,10 +10,12 @@ struct ChatView: View {
     @AppStorage("geminiMayLook") private var geminiMayLook = false
     /// Без ключа: запрос и ответ пользователь переносит через приложение Claude.
     @AppStorage("viaClaudeApp") private var viaApp = true
+    @AppStorage("speechLanguage") private var language = "ru-RU"
     @State private var draft = ""
     @State private var settings = false
     @FocusState private var typing: Bool
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
 
     private var mayLook: Binding<Bool> { model.service == .claude ? $claudeMayLook : $geminiMayLook }
     private var ready: Bool { viaApp || chat.hasKey(model.service) }
@@ -24,7 +26,7 @@ struct ChatView: View {
             if !typing || !ready { PlayerSurface(player: player.player).frame(height: 210) }
             if ready {
                 transcript
-                if viaApp, !typing { answerRow }
+                tools
                 input
             } else {
                 KeyForm(model: $model, viaApp: $viaApp).id(model.service)
@@ -32,6 +34,10 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, typing ? 8 : PageMenu.inset)
+        .onChange(of: phase) { _, now in
+            // В фоне система не даёт разбирать кадры. Готовое сохранено, дальше продолжим с этого места.
+            if now == .background, chat.reading != nil { chat.stop() }
+        }
         .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: mayLook, viaApp: $viaApp) }
     }
 
@@ -69,11 +75,16 @@ struct ChatView: View {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if chat.entries.isEmpty { hints }
                     ForEach(chat.entries) { row($0) }
-                    if chat.busy {
+                    if let reading = chat.reading {
+                        ProgressView(value: reading.done) { Text(reading.text).foregroundStyle(.secondary) }
+                    } else if chat.busy {
                         HStack(spacing: 8) {
                             ProgressView()
                             Text(status).foregroundStyle(.secondary)
                         }
+                    } else if viaApp, let wish = chat.ready {
+                        Button("Скопировать запрос и открыть Claude") { carry(chat.handOff(wish, store: store, player: player)) }
+                            .buttonStyle(.borderedProminent)
                     } else if viaApp {
                         if let correction = chat.correction {
                             Button("Скопировать исправление и открыть Claude") { carry(correction) }.buttonStyle(.bordered)
@@ -124,27 +135,46 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             if viaApp {
                 Text("Напишите, что изменить. Kadr скопирует запрос и откроет Claude: вставьте его там, а готовый ответ скопируйте и вставьте сюда. Ключ не нужен, тратятся лимиты вашей подписки Claude.")
-                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Видео, звук и кадры не отправляются.")
+                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Для автомонтажа — ещё расшифровку речи и краткое описание кадров, их Kadr делает на телефоне. Видео, звук и сами кадры не отправляются.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(viaApp ? "Например:" : "Напишите, что изменить в ролике. Например:").foregroundStyle(.secondary)
-            ForEach(["Убери первые две секунды", "Сделай цвет теплее и чуть контрастнее", "Добавь субтитры на русском",
+            ForEach(["Автомонтаж, 20 секунд, динамично", "Убери первые две секунды", "Сделай цвет теплее и чуть контрастнее", "Добавь субтитры на русском",
                      "Поставь плавные переходы между клипами"], id: \.self) { hint in
                 Button(hint) { draft = hint; typing = true }.buttonStyle(.bordered)
             }
         }
     }
 
-    /// Системная кнопка вставки: с ней iOS не спрашивает разрешение на чужой буфер обмена.
-    private var answerRow: some View {
-        HStack {
-            Text("Скопировали ответ Claude?").font(.footnote).foregroundStyle(.secondary)
-            Spacer()
-            PasteButton(payloadType: String.self) { strings in
-                Task { @MainActor in chat.paste(strings.joined(separator: "\n"), store: store, player: player) }
+    private var tools: some View {
+        HStack(spacing: 10) {
+            Button("Автомонтаж", systemImage: "wand.and.stars") {
+                // Текст из поля ввода — пожелание к монтажу.
+                let wish = text.isEmpty ? "Автомонтаж" : ChatModel.wantsMontage(text) ? text : "Автомонтаж: " + text
+                draft = ""
+                typing = false
+                montage(wish)
             }
+            .buttonStyle(.bordered)
             .disabled(chat.busy || store.project.clips.isEmpty)
+            Menu {
+                Picker("Речь в видео", selection: $language) {
+                    Text("Речь на русском").tag("ru-RU")
+                    Text("Речь на английском").tag("en-US")
+                    Text("Речь на турецком").tag("tr-TR")
+                }
+            } label: { Text(language.prefix(2).uppercased()).font(.footnote.weight(.semibold)) }
+                .accessibilityLabel("Язык речи в видео")
+            Spacer()
+            if viaApp {
+                // Системная кнопка вставки: с ней iOS не спрашивает разрешение на чужой буфер обмена.
+                PasteButton(payloadType: String.self) { strings in
+                    Task { @MainActor in chat.paste(strings.joined(separator: "\n"), store: store, player: player) }
+                }
+                .disabled(chat.busy || store.project.clips.isEmpty)
+            }
         }
+        .font(.callout)
     }
 
     private var input: some View {
@@ -171,10 +201,23 @@ struct ChatView: View {
         let message = text
         draft = ""
         typing = false
-        if viaApp {
+        if ChatModel.wantsMontage(message) {
+            montage(message)
+        } else if viaApp {
             carry(chat.handOff(message, store: store, player: player))
         } else {
             chat.send(message, model: model, mayLook: mayLook.wrappedValue, store: store, player: player)
+        }
+    }
+
+    private func montage(_ wish: String) {
+        player.player.pause()
+        chat.prepareMontage(wish, store: store, waits: viaApp) {
+            if viaApp {
+                carry(chat.handOff(wish, store: store, player: player))
+            } else {
+                chat.send(wish, model: model, mayLook: mayLook.wrappedValue, montage: true, store: store, player: player)
+            }
         }
     }
 
@@ -207,9 +250,9 @@ private struct KeyForm: View {
     private var privacy: String {
         switch service {
         case .claude:
-            return "В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата."
+            return "В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Для автомонтажа — ещё расшифровка речи и описание кадров. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата."
         case .gemini:
-            return "В Google отправляются ваши сообщения и описание проекта: тексты надписей, субтитров и маркеров, названия песен. На бесплатном тарифе Google использует их для улучшения своих продуктов, и их могут читать люди: не пишите личного. Кадры не отправляются, пока вы не включите это в настройках чата."
+            return "В Google отправляются ваши сообщения и описание проекта: тексты надписей, субтитров и маркеров, названия песен. На бесплатном тарифе Google использует их для улучшения своих продуктов, и их могут читать люди: не пишите личного. Автомонтаж отправляет туда же расшифровку всей речи из ваших видео. Кадры не отправляются, пока вы не включите это в настройках чата."
         }
     }
 

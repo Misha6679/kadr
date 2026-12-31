@@ -11,7 +11,8 @@ enum EditorCommands {
         var focus: Range<Int64>?
     }
 
-    static func run(_ name: String, _ input: [String: Any], on project: inout Project) throws -> Outcome {
+    /// library — разборы исходников, нужны только автомонтажу.
+    static func run(_ name: String, _ input: [String: Any], on project: inout Project, library: Library = Library()) throws -> Outcome {
         let args = Arguments(input)
         // Меняем копию: ошибка посередине команды не оставит проект наполовину изменённым.
         var draft = project
@@ -29,6 +30,7 @@ enum EditorCommands {
             case "update_music": outcome = try updateMusic(args, &draft)
             case "add_color_node": outcome = try addNode(args, &draft)
             case "set_color": outcome = try setColor(args, &draft)
+            case "build_montage": outcome = try buildMontage(args, &draft, library)
             default: throw ChatError.message("Unknown tool \(name)")
             }
         } catch ChatError.unchanged {
@@ -372,6 +374,42 @@ enum EditorCommands {
         return Outcome(reply: changed(project, clip: id), note: "\(name(of: id, project)): цвет, нода \(index + 1)", focus: range(of: id, project))
     }
 
+    // MARK: - Автомонтаж
+
+    /// Мелкие неточности чисел исправляет Montage: иначе каждая стоила бы пользователю ещё одного похода в Claude.
+    private static func buildMontage(_ args: Arguments, _ project: inout Project, _ library: Library) throws -> Outcome {
+        guard let list = try args.objects("segments"), !list.isEmpty else { throw ChatError.message("segments is required") }
+        let files = Dictionary(project.footageClips.map { (tag(file: $0.fileName), $0.fileName) }, uniquingKeysWith: { first, _ in first })
+        func file(_ args: Arguments) throws -> String {
+            let wanted = try args.required("source")
+            guard let found = files[wanted.lowercased()] else {
+                throw ChatError.message("There is no source \(wanted). Sources: \(files.keys.sorted().joined(separator: ", "))")
+            }
+            return found
+        }
+        let segments = try list.map { entry -> Montage.Segment in
+            guard let from = try entry.number("from"), let to = try entry.number("to") else {
+                throw ChatError.message("Every segment needs source, from and to")
+            }
+            var segment = Montage.Segment(file: try file(entry), from: from, to: to)
+            segment.speed = clamp(try entry.number("speed") ?? 1, 0.25, 4)
+            segment.transition = try entry.string("transition", oneOf: ["none"] + TransitionKind.allCases.map(\.rawValue))
+                .flatMap(TransitionKind.init(rawValue:))
+            segment.text = try entry.string("text")
+            if let cover = try entry.object("cover") {
+                segment.cover = (try file(cover), try cover.number("from") ?? 0)
+                try cover.checkUnknown()
+            }
+            try entry.checkUnknown()
+            return segment
+        }
+        let (built, note) = try Montage.build(segments, in: project, library)
+        project = built
+        let clips = project.clips.map { describe(project, clip: $0.id) }
+        return Outcome(reply: ["ok": true, "duration": number(seconds(project.duration)), "clips": clips], note: note,
+                       focus: 0..<min(project.duration, ticksPerSecond))
+    }
+
     // MARK: - Описание проекта для модели
 
     /// Значения по умолчанию опущены: они перечислены в инструкции.
@@ -398,7 +436,7 @@ enum EditorCommands {
         let overlay = project.overlays.first { $0.id == id }
         let start = project.start(of: id)
         var result: [String: Any] = [
-            "id": (overlay == nil ? "c" : "o") + tag(id), "start": number(seconds(start)), "end": number(seconds(start + clip.duration)),
+            "id": (overlay == nil ? "c" : "o") + tag(id), "source": tag(file: clip.fileName), "start": number(seconds(start)), "end": number(seconds(start + clip.duration)),
             "source_in": number(seconds(clip.inPoint)), "source_out": number(seconds(clip.outPoint)),
             "source_length": number(seconds(clip.sourceDuration)),
             "frame": clip.blurredBackground ? "blur" : clip.fill ? "fill" : "fit"
@@ -494,6 +532,9 @@ enum EditorCommands {
 
     /// Короткий номер вместо длинного UUID.
     static func tag(_ id: UUID) -> String { String(id.uuidString.prefix(6)).lowercased() }
+
+    /// Метка исходного файла: имя файла — UUID, поэтому она не меняется от перестановки клипов.
+    static func tag(file: String) -> String { "f" + file.prefix(6).lowercased() }
 
     private static func item(_ wanted: String, _ project: Project) throws -> Item {
         let key = String(wanted.lowercased().dropFirst())

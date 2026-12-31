@@ -110,7 +110,7 @@ actor RampSound {
     private static func render(_ original: URL, length: Double, source: (Double) -> Double, to url: URL) async throws {
         // Небольшой запас по краям, чтобы первый и последний куски не упирались в тишину.
         let from = max(0, source(0) - 0.1)
-        let samples = try await read(original, from: from, to: source(length) + 0.1)
+        let samples = try await SoundFile.read(original, from: from, to: source(length) + 0.1, rate: rate, channels: 2)
         let result = TimeStretch.stretch(samples, length: Int((length * rate).rounded())) {
             (source(Double($0) / rate) - from) * rate
         }
@@ -127,37 +127,42 @@ actor RampSound {
         ], commonFormat: .pcmFormatFloat32, interleaved: false)
         try file.write(from: buffer)
     }
+}
 
-    /// Отсчёты левого и правого канала. Место каждого куска берётся из его времени: звук мог начаться позже картинки.
-    private static func read(_ url: URL, from: Double, to: Double) async throws -> [[Float]] {
+enum SoundFile {
+    /// Отсчёты по каналам. Место каждого куска берётся из его времени: звук мог начаться позже картинки.
+    static func read(_ url: URL, from: Double, to: Double, rate: Double, channels: Int) async throws -> [[Float]] {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw EditorError.noAudio }
         let count = max(1, Int(((to - from) * rate).rounded(.up)))
-        var left = [Float](repeating: 0, count: count), right = left
+        var result = [[Float]](repeating: [Float](repeating: 0, count: count), count: channels)
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 48000),
                                        end: CMTime(seconds: to, preferredTimescale: 48000))
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 32,
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels, AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false
         ])
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw EditorError.export("звук клипа не читается") }
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? EditorError.export("звук клипа не читается") }
+        let frame = 4 * channels
         while let sample = output.copyNextSampleBuffer() {
             guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
-            let size = CMBlockBufferGetDataLength(block) / 8
+            let size = CMBlockBufferGetDataLength(block) / frame
             guard size > 0 else { continue }
-            var pairs = [Float](repeating: 0, count: size * 2)
-            guard CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size * 8, destination: &pairs) == noErr else { continue }
+            var mixed = [Float](repeating: 0, count: size * channels)
+            guard CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size * frame, destination: &mixed) == noErr else { continue }
             let start = Int(((CMSampleBufferGetPresentationTimeStamp(sample).seconds - from) * rate).rounded())
-            for index in max(0, -start)..<max(max(0, -start), min(size, count - start)) {
-                left[start + index] = pairs[index * 2]
-                right[start + index] = pairs[index * 2 + 1]
+            let range = max(0, -start)..<max(max(0, -start), min(size, count - start))
+            for channel in 0..<channels {
+                result[channel].withUnsafeMutableBufferPointer { target in
+                    for index in range { target[start + index] = mixed[index * channels + channel] }
+                }
             }
         }
         if reader.status == .failed { throw reader.error ?? EditorError.export("звук клипа не читается") }
-        return [left, right]
+        return result
     }
 }

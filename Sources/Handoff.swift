@@ -27,8 +27,9 @@ enum Handoff {
     // MARK: - Запрос
 
     /// Каждый запрос самодостаточен: ссылка всегда открывает новый разговор.
-    static func prompt(_ request: String, project: String, talk: [String] = [], failure: String? = nil) -> String {
+    static func prompt(_ request: String, project: String, footage: String? = nil, talk: [String] = [], failure: String? = nil) -> String {
         var parts = [ChatTools.handoff, "Команды (input_schema — JSON Schema поля input):\n" + tools, "\(mark)\(project)</project>"]
+        if let footage { parts.append(footage) }
         if !talk.isEmpty { parts.append("Что было раньше:\n" + talk.joined(separator: "\n")) }
         parts.append("Что сделать: " + request)
         if let failure { parts.append(failure) }
