@@ -17,7 +17,13 @@ struct ChatView: View {
     @Environment(\.openURL) private var openURL
     /// Службы, для которых пользователь согласился отправлять расшифровку речи.
     @AppStorage("montageConsent") private var consent = ""
-    @State private var asking: String?
+    @State private var asking: Asking?
+
+    /// Что сделать после согласия и какую просьбу вернуть в поле ввода при отказе.
+    private struct Asking {
+        let wish: String?
+        let go: () -> Void
+    }
 
     private var mayLook: Binding<Bool> { model.service == .claude ? $claudeMayLook : $geminiMayLook }
     private var ready: Bool { viaApp || chat.hasKey(model.service) }
@@ -39,12 +45,12 @@ struct ChatView: View {
         // Речь разобрана не на том языке: разбираем заново, кадры при этом берутся готовые.
         .onChange(of: language) { _, _ in if let wish = chat.ready { montage(wish, always: true) } }
         .confirmationDialog("Отправить расшифровку речи?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-                            titleVisibility: .visible, presenting: asking) { wish in
+                            titleVisibility: .visible, presenting: asking) { asked in
             Button("Отправлять в \(model.service.company)") {
                 consent += " " + model.service.rawValue
-                montage(wish)
+                asked.go()
             }
-            Button("Отмена", role: .cancel) { draft = wish }
+            Button("Отмена", role: .cancel) { if let wish = asked.wish { draft = wish } }
         } message: { _ in
             Text(model.service == .gemini
                  ? "Для автомонтажа в Google уйдёт расшифровка всей речи из ваших видео и описание кадров. На бесплатном тарифе Google использует присланное, и его могут читать люди."
@@ -105,7 +111,10 @@ struct ChatView: View {
                             Button("Скопировать исправление и открыть Claude") { carry(correction) }.buttonStyle(.bordered)
                         }
                     } else if chat.canRetry(with: model) {
-                        Button("Продолжить") { chat.retry(model: model, mayLook: mayLook.wrappedValue, store: store, player: player) }
+                        Button("Продолжить") {
+                            let go = { chat.retry(model: model, mayLook: mayLook.wrappedValue, store: store, player: player) }
+                            if chat.carriesFootage { withConsent(nil, go) } else { go() }
+                        }
                             .buttonStyle(.bordered)
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -217,7 +226,8 @@ struct ChatView: View {
         let message = text
         draft = ""
         typing = false
-        if ChatModel.wantsMontage(message) {
+        // Правкам собранного ролика тоже нужен разбор: если он готов, это мгновенно.
+        if ChatModel.wantsMontage(message) || (viaApp && !store.project.sources.isEmpty) {
             montage(message)
         } else if viaApp {
             carry(chat.handOff(message, store: store, player: player))
@@ -227,19 +237,22 @@ struct ChatView: View {
     }
 
     private func montage(_ wish: String, always: Bool = false) {
-        if !viaApp, !consent.contains(model.service.rawValue) {
-            asking = wish
-            return
+        withConsent(wish) {
+            player.player.pause()
+            chat.prepareMontage(wish, store: store, waits: viaApp, always: always) { deliver(wish) }
         }
-        player.player.pause()
-        chat.prepareMontage(wish, store: store, waits: viaApp, always: always) { deliver(wish) }
+    }
+
+    /// Расшифровка речи уходит службе по ключу только после согласия, для каждой службы отдельно.
+    private func withConsent(_ wish: String?, _ go: @escaping () -> Void) {
+        if viaApp || consent.contains(model.service.rawValue) { go() } else { asking = Asking(wish: wish, go: go) }
     }
 
     private func deliver(_ wish: String) {
         if viaApp {
             carry(chat.handOff(wish, montage: true, store: store, player: player))
         } else {
-            chat.send(wish, model: model, mayLook: mayLook.wrappedValue, montage: true, store: store, player: player)
+            withConsent(nil) { chat.send(wish, model: model, mayLook: mayLook.wrappedValue, montage: true, store: store, player: player) }
         }
     }
 

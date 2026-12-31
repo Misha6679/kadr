@@ -243,6 +243,10 @@ final class MontageTests: XCTestCase {
         XCTAssertLessThan(guarded.nearest(600) { _ in true }, 600, "«Я» остаётся")
         XCTAssertGreaterThan(guarded.nearest(1320) { _ in true }, 1320, "«да» остаётся")
 
+        // Слово вплотную к вырезанному месту: запас не помещается, но само слово остаётся.
+        XCTAssertEqual(guarded.nearest(1320, low: 0, high: 1340) { _ in true }, 1340)
+        XCTAssertEqual(guarded.nearest(600, low: 590, high: 9000) { _ in true }, 590)
+
         // Тихое слово перед громким: «не» на 9,3 с раньше участка, который начинается с 9,9.
         library.footage["talk"]?.speech["ru-RU"]?.words.insert(Captioner.Word("не", 9.3, 0.2), at: 8)
         let quiet = try Montage.build([Montage.Segment(file: "talk", from: 9.3, to: 12)], in: project, library).project
@@ -267,6 +271,22 @@ final class MontageTests: XCTestCase {
         library.footage["beach"]?.listened = false
         project.music[0].volume = 1
         XCTAssertEqual(try Montage.build(segments, in: project, library).project.clips[0].volume, 0.3, "звук не прочитан: глушить нельзя")
+    }
+
+    /// Перебивка закрывает кадр, даже если исходник стоял вписанным; разбор короче клипа не считается готовым.
+    func testCoverAndCoverage() throws {
+        var (project, library) = sample(music: false)
+        project.clips[1].blurredBackground = true
+        project.clips[1].fill = false
+        let cover = Montage.Segment(file: "talk", from: 1, to: 3, cover: ("beach", 1))
+        let overlay = try XCTUnwrap(Montage.build([cover], in: project, library).project.overlays.first)
+        XCTAssertTrue(overlay.clip.fill && !overlay.clip.blurredBackground)
+
+        library.footage["beach"]?.covered = Span(from: 0, to: 4)
+        Library.write(try XCTUnwrap(library.footage["beach"]), "beach")
+        XCTAssertNil(Library.ready(project.clips[1]), "разобраны только первые 4 секунды из 10")
+        project.clips[1].outPoint = 2400
+        XCTAssertNotNil(Library.ready(project.clips[1]))
     }
 
     func testCaptionsNeedKnownSpeech() throws {

@@ -125,10 +125,22 @@ struct Library {
         try? JSONEncoder().encode(value).write(to: url(file), options: .atomic)
     }
 
+    /// Какая часть файла нужна клипу, с запасом в секунду.
+    static func need(_ clip: Clip) -> Span {
+        Span(from: max(0, seconds(clip.inPoint) - 1), to: min(seconds(clip.sourceDuration), seconds(clip.outPoint) + 1))
+    }
+
+    /// Готовый разбор, если он охватывает весь клип. Иначе неразобранное место сошло бы за тишину.
+    static func ready(_ clip: Clip) -> Footage? {
+        guard let found = read(Footage.self, clip.fileName), found.version == Footage.version else { return nil }
+        let inner = Span(from: seconds(clip.inPoint), to: seconds(clip.outPoint))
+        return found.covered.from <= inner.from + 0.05 && found.covered.to >= inner.to - 0.05 ? found : nil
+    }
+
     static func load(for project: Project, language: String) -> Library {
         var result = Library(language: language)
         for clip in project.footageClips {
-            if let ready = read(Footage.self, clip.fileName), ready.version == Footage.version { result.footage[clip.fileName] = ready }
+            if let ready = ready(clip) { result.footage[clip.fileName] = ready }
         }
         for item in project.music {
             if let ready = read(Tune.self, item.fileName), ready.version == Footage.version { result.tunes[item.fileName] = ready }
@@ -243,11 +255,10 @@ enum FootageReader {
             let name = clips.count == 1 ? "видео" : "видео \(index + 1) из \(clips.count)"
             let base = Double(index) / Double(clips.count), share = 1 / Double(clips.count)
             // Лишний час записи, от которого оставили десять секунд, не разбираем.
-            let need = Span(from: max(0, seconds(clip.inPoint) - 1), to: min(seconds(clip.sourceDuration), seconds(clip.outPoint) + 1))
+            let need = Library.need(clip)
             do {
                 var footage: Footage
-                if let ready = Library.read(Footage.self, clip.fileName), ready.version == Footage.version,
-                   ready.covered.from <= need.from + 0.05, ready.covered.to >= need.to - 0.05 {
+                if let ready = Library.ready(clip) {
                     footage = ready
                 } else {
                     await progress("Смотрю \(name)", base)
@@ -257,11 +268,12 @@ enum FootageReader {
                     Library.write(footage, clip.fileName)
                 }
                 files += 1
-                if !footage.listened || (footage.hasSound && footage.words(language) == nil && !refused && !isFake) {
+                let known = footage.words(language) != nil && footage.speech[language]?.missed.isEmpty == true
+                if !footage.listened || (footage.hasSound && !known && !refused && !isFake) {
                     await progress("Слушаю \(name)", base + share * 0.7)
                     let sound = try await hear(clip.url, &footage)
                     Library.write(footage, clip.fileName)
-                    if footage.hasSound, footage.words(language) == nil, !refused, !isFake {
+                    if footage.hasSound, !known, !refused, !isFake {
                         do {
                             if recognizer == nil {
                                 recognizer = try await Captioner.recognizer(Locale(identifier: language))
@@ -275,18 +287,14 @@ enum FootageReader {
                             problems.append("Речь не разобрана: " + error.localizedDescription)
                         }
                         if let recognizer {
-                            let ready = footage
-                            footage.speech[language] = try await Captioner.words(
-                                in: sound, rate: rate, start: footage.covered.from, loud: footage.loud,
-                                after: footage.speech[language] ?? Footage.Heard(), with: recognizer
-                            ) { heard, done in
-                                var part = ready
-                                part.speech[language] = heard
-                                Library.write(part, clip.fileName)
-                                await progress("Слушаю \(name)", base + share * (0.7 + 0.3 * done))
+                            do {
+                                footage = try await understand(sound, footage, clip.fileName, language, recognizer) { done in
+                                    await progress("Слушаю \(name)", base + share * (0.7 + 0.3 * done))
+                                }
+                                if footage.speech[language]?.missed.isEmpty == false { problems.append("Часть речи не распознана: \(name)") }
+                            } catch let error where !(error is CancellationError) {
+                                problems.append("Речь не разобрана, \(name): \(error.localizedDescription)")
                             }
-                            Library.write(footage, clip.fileName)
-                            if footage.speech[language]?.missed.isEmpty == false { problems.append("Часть речи не распознана: \(name)") }
                         }
                     }
                 }
@@ -295,6 +303,7 @@ enum FootageReader {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                unheard = true
                 problems.append("Не разобрано \(name): \(error.localizedDescription)")
             }
             try Task.checkCancellation()
@@ -317,6 +326,21 @@ enum FootageReader {
             found.append(bpm.map { "музыка \(Int($0.rounded())) уд/мин" } ?? "ритм музыки не найден")
         }
         return Report(summary: found.joined(separator: ", "), problems: problems, files: files)
+    }
+
+    /// Распознаёт речь и сохраняет её после каждой части.
+    private static func understand(_ sound: [Float], _ ready: Footage, _ file: String, _ language: String,
+                                   _ recognizer: Captioner.Recognizer, progress: (Double) async -> Void) async throws -> Footage {
+        var result = ready
+        result.speech[language] = try await Captioner.words(in: sound, rate: rate, start: ready.covered.from, loud: ready.loud,
+                                                            after: ready.speech[language] ?? Footage.Heard(), with: recognizer) { heard, done in
+            var part = ready
+            part.speech[language] = heard
+            Library.write(part, file)
+            await progress(done)
+        }
+        Library.write(result, file)
+        return result
     }
 
     /// Проверка экрана без настоящего распознавания: оно спросило бы разрешение.
@@ -511,6 +535,9 @@ extension Library {
             head.append(footage.words(language) == nil ? "речь не распознана" : words.isEmpty ? "речи нет" : "есть речь")
         }
         if clip.volume == 0 { head.append("звук выключен автором") }
+        if let missed = footage.speech[language]?.missed, !missed.isEmpty {
+            head.append("не распознано " + missed.map { Self.range($0.from, $0.to) }.joined(separator: ", "))
+        }
         var lines = ["\(name): " + head.joined(separator: ", ")]
         // Куски на границе вырезанного места показываем только оставленной частью.
         var inside: [Piece] = []

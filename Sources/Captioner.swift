@@ -26,6 +26,11 @@ enum Captioner {
         let sound = try await SoundFile.read(audio, from: 0, to: seconds(project.duration), rate: rate, channels: 1)[0]
         let loud = Loudness.active(sound, rate: rate)?.map { Span(from: $0.lowerBound, to: $0.upperBound) }
         let heard = try await words(in: sound, rate: rate, loud: loud, after: Footage.Heard(), with: engine) { _, _ in }
+        // Неполные субтитры без предупреждения хуже, чем никаких: прежние при этом стёрлись бы.
+        if !heard.missed.isEmpty {
+            let places = heard.missed.map { "\(timeLabel(ticks($0.from)))-\(timeLabel(ticks($0.to)))" }.joined(separator: ", ")
+            throw EditorError.speech("часть речи не распознана (\(places)). Попробуйте ещё раз.")
+        }
         return group(heard.words, limit: project.duration)
     }
 
@@ -50,28 +55,40 @@ enum Captioner {
     static func words(in sound: [Float], rate: Double, start: Double = 0, loud: [Span]?, after ready: Footage.Heard,
                       with recognizer: Recognizer, save: (Footage.Heard, Double) async -> Void) async throws -> Footage.Heard {
         var result = ready
+        let again = ready.missed   // прошлые неудачи пробуем заново
+        result.missed = []
+        result.done = false
+        var trouble: Error?, row = 0
         let inside = loud?.map { Span(from: $0.from - start, to: $0.to - start) }
         let pieces = parts(of: sound, rate: rate, loud: inside)
         for (index, part) in pieces.enumerated() {
             try Task.checkCancellation()
             let from = start + Double(part.lowerBound) / rate, to = start + Double(part.upperBound) / rate
-            guard to > result.until + 0.01 else { continue }
+            guard to > ready.until + 0.01 || again.contains(where: { $0.from < to - 0.01 && $0.to > from + 0.01 }) else { continue }
             var found: [Word]?
             do {
                 found = try await recognize(Array(sound[part]), rate: rate, with: recognizer)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // Одна сбойная часть не должна стоить всей речи. А если не вышла и первая, дело не в ней.
-                do { found = try await recognize(Array(sound[part]), rate: rate, with: recognizer) } catch let again {
-                    if again is CancellationError || result.words.isEmpty { throw again }
+                // Одна сбойная часть не должна стоить всей речи. А две подряд — это уже сеть или сам распознаватель:
+                // останавливаемся, готовое сохранено, в следующий раз продолжим отсюда.
+                do { found = try await recognize(Array(sound[part]), rate: rate, with: recognizer) } catch let second {
+                    row += 1
+                    if second is CancellationError || row >= 2 { throw second }
+                    trouble = second
                     result.missed.append(Span(from: from, to: to))
+                    continue
                 }
             }
+            row = 0
             result.words += (found ?? []).map { trimmed(Word($0.text, from + $0.start, $0.duration), loud) }
-            result.until = to
-            await save(result, Double(index + 1) / Double(pieces.count))
+            result.until = max(result.until, to)
+            var state = result
+            state.missed += again.filter { $0.from >= to - 0.01 }
+            await save(state, Double(index + 1) / Double(pieces.count))
         }
+        if result.words.isEmpty, let trouble { throw trouble }
         result.words.sort { $0.start < $1.start }
         result.done = true
         return result

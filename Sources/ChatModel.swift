@@ -42,6 +42,7 @@ final class ChatModel: ObservableObject {
     private var session = 0
     /// Ролик сразу после автомонтажа. Если проект от него отличается, в нём есть ручная работа.
     private var assembled: Project?
+    private var copied: Project?   // чтобы «отменить и ещё раз» не плодило одинаковые копии
     /// Язык речи в исходниках, его выбирает пользователь.
     @AppStorage("speechLanguage") private var language = "ru-RU"
 
@@ -72,6 +73,7 @@ final class ChatModel: ObservableObject {
         paused = nil
         reading = nil
         session += 1
+        assembled = nil
     }
 
     // MARK: - Разговор
@@ -80,6 +82,7 @@ final class ChatModel: ObservableObject {
     func send(_ text: String, model: AIModel, mayLook: Bool, montage: Bool = false, store: ProjectStore, player: PlayerModel) {
         guard !busy else { return }
         ready = nil
+        paused = nil
         if model.service != service {
             messages = []
             service = model.service
@@ -90,6 +93,11 @@ final class ChatModel: ObservableObject {
         let content = (parts + [text]).map { ["type": "text", "text": $0] }
         messages.append(["role": "user", "content": content])
         run(model: model, mayLook: mayLook, store: store, player: player)
+    }
+
+    /// Есть ли в неотвеченной просьбе расшифровка речи: другой службе её без согласия не отправляем.
+    var carriesFootage: Bool {
+        (unanswered?["content"] as? [[String: Any]])?.contains { ($0["text"] as? String)?.contains("<footage>") == true } ?? false
     }
 
     /// После смены службы можно продолжить, только если на просьбу ещё никто не начал отвечать.
@@ -134,7 +142,6 @@ final class ChatModel: ObservableObject {
         // Все правки ответа — одна запись в истории отмены. Здесь проект до первой из них.
         var original: Project?
         var built = false
-        defer { if built { assembled = store.project } }
         for _ in 0..<service.stepLimit {
             let reply = try await ask(model, key, mayLook)
             try Task.checkCancellation()
@@ -231,13 +238,16 @@ final class ChatModel: ObservableObject {
             reading = nil
             if stopped {
                 paused = wish
-                entries.append(Entry(kind: .problem, text: "Разбор остановлен. Готовое сохранено: он продолжится с этого места."))
+                entries.append(Entry(kind: .problem, text: "Разбор остановлен. Готовые видео сохранены, остальные разберу, когда продолжите."))
                 return
             }
             guard let report else { return }
             entries.append(Entry(kind: .action, text: report.summary))
             entries += report.problems.map { Entry(kind: .problem, text: $0) }
-            guard report.files > 0 else { return }
+            guard report.files > 0 else {
+                paused = wish   // просьбу не придётся набирать заново
+                return
+            }
             // Об ошибках пользователь должен узнать до отправки, а не после.
             let slow = waits && Date().timeIntervalSince(started) > 2
             if slow || always || !report.problems.isEmpty { ready = wish } else { done() }
@@ -247,7 +257,7 @@ final class ChatModel: ObservableObject {
     /// Разбор и правила монтажа для запроса. Читается с диска: пока открыт Claude, Kadr могли закрыть.
     /// Нужны автомонтажу и правкам собранного им ролика: «короче» иначе пришлось бы делать вслепую.
     private func footage(_ project: Project) -> String? {
-        Library.load(for: project, language: language).describe(project).map { "\(ChatTools.montage)\n\n<footage>\n\($0)\n</footage>" }
+        Library.load(for: project, language: language).spoken().describe(project).map { "\(ChatTools.montage)\n\n<footage>\n\($0)\n</footage>" }
     }
 
     // MARK: - Через приложение Claude
@@ -265,6 +275,7 @@ final class ChatModel: ObservableObject {
         asked = (text, Array(talk), montage)
         correction = nil
         ready = nil
+        paused = nil
         entries.append(Entry(kind: .user, text: text))
         entries.append(Entry(kind: .action, text: "Запрос скопирован. Вставьте его в Claude, а готовый ответ скопируйте и вставьте сюда"))
         return Handoff.prompt(text, project: Self.snapshot(store, player), footage: montage ? footage(store.project) : nil, talk: Array(talk))
@@ -275,6 +286,7 @@ final class ChatModel: ObservableObject {
         guard !busy else { return }
         busy = true
         correction = nil
+        paused = nil
         work = Task {
             defer { busy = false }
             do {
@@ -374,10 +386,12 @@ final class ChatModel: ObservableObject {
             case "add_captions":
                 let lines = try await Self.captions(input, for: store.project)
                 save(store, &original)
+                let own = store.project == assembled
                 store.edit(checkpoint: false) { project in
                     project.texts.removeAll(where: \.isSubtitle)
                     project.texts.append(contentsOf: lines)
                 }
+                if own { assembled = store.project }
                 entries.append(Entry(kind: .action, text: "Субтитры, строк: \(lines.count)"))
                 result["content"] = Self.json(["ok": true, "project": EditorCommands.summary(store.project, playhead: player.time)])
             default:
@@ -389,7 +403,9 @@ final class ChatModel: ObservableObject {
                         built = true
                     }
                     save(store, &original)
+                    let own = name == "build_montage" || store.project == assembled
                     store.edit(checkpoint: false) { $0 = project }
+                    if own { assembled = project }
                 }
                 entries.append(Entry(kind: .action, text: outcome.note))
                 reveal(outcome.focus, player)
@@ -405,7 +421,9 @@ final class ChatModel: ObservableObject {
     /// Автомонтаж заменяет весь ролик, а история отмены живёт только до закрытия проекта.
     /// Поэтому прежний вариант остаётся отдельным проектом, если в нём есть ручная работа.
     private func keepOriginal(_ old: Project, _ store: ProjectStore) {
-        if old != assembled { store.keepCopy(of: old, "до автомонтажа") }
+        guard old != assembled, old != copied else { return }
+        store.keepCopy(of: old, "до автомонтажа")
+        copied = old
     }
 
     private static func captions(_ input: [String: Any], for project: Project) async throws -> [TextItem] {

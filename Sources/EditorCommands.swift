@@ -47,8 +47,10 @@ enum EditorCommands {
     private static func setProject(_ args: Arguments, _ project: inout Project) throws -> Outcome {
         var parts: [String] = []
         if let aspect = try args.choice("aspect", Aspect.self) {
-            project.aspect = aspect
-            Montage.reframe(&project)
+            if aspect != project.aspect {
+                project.aspect = aspect
+                Montage.reframe(&project)
+            }
             parts.append("формат \(aspect.rawValue)")
         }
         if let rate = try args.number("frame_rate", 1...240) {
