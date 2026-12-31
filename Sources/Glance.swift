@@ -77,7 +77,7 @@ struct GrayFrame {
 }
 
 /// Один замер: пара кадров через 1/15 с, раз в полсекунды.
-struct Look {
+struct Glance {
     var time: Double          // секунды файла, настоящее время первого кадра
     var gap: Double           // настоящий промежуток до второго кадра
     var sharpness: Float, light: Float
@@ -99,7 +99,7 @@ struct Look {
     }
 
     /// 0 — тот же план, 1 — ничего общего. От 0,25 считаем сменой плана.
-    func difference(_ other: Look) -> Float {
+    func difference(_ other: Glance) -> Float {
         zip(histogram, other.histogram).reduce(0) { $0 + abs($1.0 - $1.1) } / 2
     }
 }
@@ -129,9 +129,9 @@ struct Piece: Codable, Equatable {
     }
 
     /// Планы -> куски. target — желаемая длина, при длинном материале больше трёх секунд.
-    static func split(_ looks: [Look], from first: Double = 0, length: Double, target: Double = 3) -> [Piece] {
+    static func split(_ looks: [Glance], from first: Double = 0, length: Double, target: Double = 3) -> [Piece] {
         guard !looks.isEmpty else { return [] }
-        var shots: [[Look]] = [[looks[0]]]
+        var shots: [[Glance]] = [[looks[0]]]
         for look in looks.dropFirst() {
             if let last = shots[shots.count - 1].last, last.difference(look) < 0.25 {
                 shots[shots.count - 1].append(look)

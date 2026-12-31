@@ -87,9 +87,9 @@ final class MontageTests: XCTestCase {
         return try XCTUnwrap(context.makeImage())
     }
 
-    private func look(_ time: Double, shift: Int = 0, dark: Bool = false) throws -> Look {
+    private func look(_ time: Double, shift: Int = 0, dark: Bool = false) throws -> Glance {
         let a = try scene(0, dark: dark), b = try scene(shift, dark: dark)
-        return try XCTUnwrap(Look(big: XCTUnwrap(GrayFrame(a, side: 640)), first: XCTUnwrap(GrayFrame(a, side: 160)),
+        return try XCTUnwrap(Glance(big: XCTUnwrap(GrayFrame(a, side: 640)), first: XCTUnwrap(GrayFrame(a, side: 160)),
                                   second: XCTUnwrap(GrayFrame(b, side: 160)), time: time, gap: 0.1))
     }
 

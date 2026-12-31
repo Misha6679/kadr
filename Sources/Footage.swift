@@ -255,7 +255,7 @@ enum FootageReader {
         let moments = Array(stride(from: first, to: max(first + 0.01, end - 0.1), by: step))
         let times = moments.flatMap { [$0, $0 + 1.0 / 15] }.map { CMTime(seconds: $0, preferredTimescale: 6000) }
         let order = Dictionary(zip(times.map(\.value), times.indices), uniquingKeysWith: { first, _ in first })
-        var looks: [Look] = []
+        var looks: [Glance] = []
         var failed = 0
         var opened: [Int: (time: Double, big: GrayFrame, small: GrayFrame)] = [:]
         for await answer in generator.images(for: times) {
@@ -272,7 +272,7 @@ enum FootageReader {
                 if let gaze = Eye.gaze(image, at: actual.seconds) { result.gaze.append(gaze) }
                 await progress(Double(index) / Double(times.count) * 0.8)
             } else if let start = opened.removeValue(forKey: index / 2),
-                      let look = Look(big: start.big, first: start.small, second: small, time: start.time, gap: actual.seconds - start.time) {
+                      let look = Glance(big: start.big, first: start.small, second: small, time: start.time, gap: actual.seconds - start.time) {
                 looks.append(look)
             }
         }
