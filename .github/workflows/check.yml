@@ -21,7 +21,8 @@ jobs:
           mkdir -p report build
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
           PLATFORM=$(xcrun --sdk iphonesimulator --show-sdk-platform-path)
-          FLAGS=(-swift-version 5 -sdk "$SDK" -target x86_64-apple-ios17.0-simulator -D DEBUG)
+          FLAGS=(-swift-version 5 -sdk "$SDK" -target x86_64-apple-ios17.0-simulator -D DEBUG
+                 -Xfrontend -solver-expression-time-threshold=20 -Xfrontend -warn-long-expression-type-checking=1500)
           STATUS=0
           xcrun swiftc "${FLAGS[@]}" -module-name Kadr -enable-testing -parse-as-library -emit-module \
             -emit-module-path build/Kadr.swiftmodule Sources/*.swift 2>&1 | tee report/app.txt

@@ -54,8 +54,9 @@ struct Tune: Codable, Equatable {
     static func loudParts(_ samples: [Float], rate: Double) -> [Span] {
         let size = Int(rate)
         let levels = stride(from: 0, to: samples.count - size + 1, by: size).map { start -> Float in
-            let part = samples[start..<start + size]
-            return (part.reduce(0) { $0 + $1 * $1 } / Float(size)).squareRoot()
+            var energy: Float = 0
+            for index in start..<start + size { energy += samples[index] * samples[index] }
+            return (energy / Float(size)).squareRoot()
         }
         guard levels.count >= 4 else { return [] }
         let smooth = levels.indices.map { index -> Float in
@@ -380,7 +381,8 @@ extension Library {
         let from = seconds(clip.inPoint), to = seconds(clip.outPoint)
         let name = EditorCommands.tag(file: clip.fileName)
         guard let footage = footage[clip.fileName] else { return ["\(name): \(Self.range(from, to)) с, не разобран"] }
-        var head = [Self.range(from, to) + " с", footage.width > footage.height ? "горизонтальное" : "вертикальное"]
+        var head: [String] = ["\(Self.range(from, to)) с"]
+        head.append(footage.width > footage.height ? "горизонтальное" : "вертикальное")
         let words = self.words(clip.fileName).filter { $0.start < to && $0.end > from }
         if !footage.hasSound { head.append("без звука") } else if footage.speech[language] == nil { head.append("речь не распознана") } else {
             head.append(words.isEmpty ? "речи нет" : "есть речь")
@@ -391,11 +393,13 @@ extension Library {
         for piece in best { lines.append("  кадр " + Self.describe(piece, max(from, piece.from), min(to, piece.to))) }
         for marker in clip.markers where !marker.text.isEmpty { lines.append("  метка автора \(Self.time(seconds(marker.time))): \(marker.text)") }
         for phrase in Self.phrases(words) {
-            lines.append("  \(Self.range(phrase[0].start, phrase[phrase.count - 1].end)) \(phrase.map(\.text).joined(separator: " "))")
+            let place = Self.range(phrase[0].start, phrase[phrase.count - 1].end)
+            lines.append("  " + place + " " + phrase.map(\.text).joined(separator: " "))
         }
         let extra = words.filter { Self.fillers.contains($0.text.lowercased().trimmingCharacters(in: .punctuationCharacters)) }
         if !extra.isEmpty {
-            lines.append("  лишние слова: " + extra.prefix(40).map { "\(Self.range($0.start, $0.end)) \($0.text)" }.joined(separator: ", "))
+            let places = extra.prefix(40).map { word -> String in "\(Self.range(word.start, word.end)) \(word.text)" }
+            lines.append("  лишние слова: " + places.joined(separator: ", "))
         }
         return lines
     }

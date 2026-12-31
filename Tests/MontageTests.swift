@@ -20,7 +20,8 @@ final class MontageTests: XCTestCase {
         while time < seconds {
             let start = Int(time * rate)
             for index in 0..<900 where start + index < sound.count {
-                sound[start + index] += 0.7 * exp(-Float(index) / 150) * sin(Float(index) * 0.9)
+                let fade: Float = expf(-Float(index) / 150), wave: Float = sinf(Float(index) * 0.9)
+                sound[start + index] += 0.7 * fade * wave
             }
             time += 60 / bpm
         }
@@ -32,12 +33,13 @@ final class MontageTests: XCTestCase {
             let rhythm = try XCTUnwrap(BeatFinder.find(clicks(bpm: bpm, seconds: 20, offset: offset), rate: rate), "\(bpm)")
             XCTAssertEqual(rhythm.bpm, bpm, accuracy: 1.5)
             for beat in rhythm.beats {
-                let phase = ((beat - offset) / (60 / bpm)).rounded() * 60 / bpm + offset
+                let step: Double = 60 / bpm
+                let phase: Double = ((beat - offset) / step).rounded() * step + offset
                 XCTAssertEqual(beat, phase, accuracy: 0.03, "\(bpm)")
             }
             XCTAssertGreaterThan(rhythm.beats.count, Int(18 * bpm / 60))
         }
-        let tone = (0..<Int(10 * rate)).map { 0.3 * sin(Float($0) * 0.0627) }
+        let tone = (0..<Int(10 * rate)).map { index -> Float in 0.3 * sinf(Float(index) * 0.0627) }
         XCTAssertNil(BeatFinder.find(tone, rate: rate), "у ровного тона ритма нет")
         XCTAssertNil(BeatFinder.find([Float](repeating: 0, count: 200_000), rate: rate))
         XCTAssertNil(BeatFinder.find([], rate: rate))
@@ -48,7 +50,8 @@ final class MontageTests: XCTestCase {
         let rate = 16000.0
         var sound = (0..<Int(9 * rate)).map { _ in Float.random(in: -0.001...0.001) }
         for start in [1.0, 2.5, 6.0] {
-            for index in 0..<Int(rate) { sound[Int(start * rate) + index] += 0.3 * sin(Float(index) * 0.2) }
+            let first = Int(start * rate)
+            for index in 0..<Int(rate) { sound[first + index] += 0.3 * sinf(Float(index) * 0.2) }
         }
         let loud = try XCTUnwrap(Loudness.active(sound, rate: rate))
         XCTAssertEqual(loud.count, 3)
@@ -61,7 +64,8 @@ final class MontageTests: XCTestCase {
         XCTAssertEqual(parts.count, 2, "пауза короче 0,7 секунды часть не делит: \(parts)")
         XCTAssertLessThan(parts[0].0, 1)
         XCTAssertGreaterThan(parts[1].1, 7)
-        XCTAssertNil(Loudness.active((0..<48000).map { 0.3 * sin(Float($0) * 0.2) }, rate: rate), "сплошной звук: о паузах судить нельзя")
+        let steady = (0..<48000).map { index -> Float in 0.3 * sinf(Float(index) * 0.2) }
+        XCTAssertNil(Loudness.active(steady, rate: rate), "сплошной звук: о паузах судить нельзя")
 
         // Две минуты без единой паузы режутся на части не длиннее 50 секунд, ничего не теряя.
         let long = Captioner.parts(of: [Float](repeating: 0.1, count: Int(120 * rate)), rate: rate, loud: nil)
@@ -82,7 +86,8 @@ final class MontageTests: XCTestCase {
         context.fill(CGRect(x: 0, y: 0, width: 640, height: 360))
         for index in 0..<9 {
             context.setFillColor(gray: dark ? 0.15 : CGFloat(index % 3) * 0.2, alpha: 1)
-            context.fill(CGRect(x: 40 + index * 67 + offset, y: 30 + (index * 53) % 250, width: 30 + index * 3, height: 60))
+            let x: Int = 40 + index * 67 + offset, y: Int = 30 + (index * 53) % 250, width: Int = 30 + index * 3
+            context.fill(CGRect(x: x, y: y, width: width, height: 60))
         }
         return try XCTUnwrap(context.makeImage())
     }
@@ -122,7 +127,11 @@ final class MontageTests: XCTestCase {
         talk.pieces = [Piece(from: 0, to: 20, shot: 0, blurred: false, light: 0.5, pan: 0, shake: 0)]
         // Фразы 1-3, 5-7 и 10-12: слова по полсекунды.
         talk.loud = [Span(from: 0.9, to: 3.2), Span(from: 4.9, to: 7.2), Span(from: 9.9, to: 12.2)]
-        talk.speech["ru-RU"] = [1.0, 5, 10].flatMap { start in (0..<4).map { Captioner.Word("слово\($0)", start + Double($0) / 2, 0.5) } }
+        var words: [Captioner.Word] = []
+        for start in [1.0, 5, 10] {
+            for index in 0..<4 { words.append(Captioner.Word("слово\(index)", start + Double(index) / 2, 0.5)) }
+        }
+        talk.speech["ru-RU"] = words
         library.footage["talk"] = talk
         for (file, length) in [("beach", 10.0), ("walk", 8)] {
             var silent = Footage(length: length, first: 0, width: 1080, height: 1920)
@@ -203,10 +212,12 @@ final class MontageTests: XCTestCase {
     func testMontageCommand() throws {
         var (project, library) = sample(music: false)
         let start = project
-        for bad in [["segments": [[String: Any]]()], ["segments": [["source": "fnone", "from": 0, "to": 2]]],
-                    ["segments": [["source": "ftalk", "from": 0]]], ["segments": [["source": "ftalk", "from": 0, "to": 2, "end": 3]]],
-                    ["segments": [["source": "ftalk", "from": 50, "to": 60]]]] as [[String: Any]] {
-            XCTAssertThrowsError(try EditorCommands.run("build_montage", bad, on: &project, library: library), "\(bad)")
+        let bad: [[[String: Any]]] = [
+            [], [["source": "fnone", "from": 0, "to": 2]], [["source": "ftalk", "from": 0]],
+            [["source": "ftalk", "from": 0, "to": 2, "end": 3]], [["source": "ftalk", "from": 50, "to": 60]]
+        ]
+        for list in bad {
+            XCTAssertThrowsError(try EditorCommands.run("build_montage", ["segments": list], on: &project, library: library), "\(list)")
             XCTAssertEqual(project, start)
         }
         let list: [[String: Any]] = [["source": "ftalk", "from": 1, "to": 3, "text": "Да", "cover": ["source": "fbeach", "from": 1]],

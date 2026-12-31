@@ -28,15 +28,20 @@ struct GrayFrame {
         for y in 1..<height - 1 {
             for x in 1..<width - 1 {
                 let i = y * width + x
-                let value = 4 * pixels[i] - pixels[i - 1] - pixels[i + 1] - pixels[i - width] - pixels[i + width]
+                let around: Float = pixels[i - 1] + pixels[i + 1] + pixels[i - width] + pixels[i + width]
+                let value: Float = 4 * pixels[i] - around
                 sum += value
                 squares += value * value
             }
         }
         let count = Float((width - 2) * (height - 2))
         let mean = light
-        let spread = pixels.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(pixels.count)
-        return (squares / count - (sum / count) * (sum / count)) / (spread + 0.0001)
+        var spread: Float = 0
+        for value in pixels { spread += (value - mean) * (value - mean) }
+        spread /= Float(pixels.count)
+        let average: Float = sum / count
+        let variance: Float = squares / count - average * average
+        return variance / (spread + 0.0001)
     }
     var light: Float { pixels.reduce(0, +) / Float(pixels.count) }
 
@@ -66,7 +71,9 @@ struct GrayFrame {
             let range = max(0, -offset)..<count - max(0, offset)
             let gaps = range.map { a[$0] - b[$0 + offset] }
             let mean = gaps.reduce(0, +) / Float(gaps.count)     // общая смена яркости — не движение
-            return gaps.reduce(0) { $0 + abs($1 - mean) } / Float(gaps.count)
+            var total: Float = 0
+            for gap in gaps { total += abs(gap - mean) }
+            return total / Float(gaps.count)
         }
         let best = costs.indices.min { costs[$0] < costs[$1] } ?? reach
         guard best > 0, best < 2 * reach else { return Float(best - reach) }
@@ -149,15 +156,15 @@ struct Piece: Codable, Equatable {
             let best = sorted[(sorted.count - 1) * 9 / 10]
             let count = max(1, Int(((to - from) / target).rounded()))
             for index in 0..<count {
-                let a = from + (to - from) * Double(index) / Double(count)
-                let b = from + (to - from) * Double(index + 1) / Double(count)
+                let share: Double = (to - from) / Double(count)
+                let a: Double = from + share * Double(index), b: Double = from + share * Double(index + 1)
                 let part = shot.filter { $0.time >= a && $0.time < b }
                 guard !part.isEmpty else { continue }
                 let soft = part.filter { $0.sharpness < 0.25 * best }.count
                 var jolts: [Double] = []
                 for i in part.indices.dropFirst().dropLast() {
-                    let dx = part[i].speedX - (part[i - 1].speedX + part[i + 1].speedX) / 2
-                    let dy = part[i].speedY - (part[i - 1].speedY + part[i + 1].speedY) / 2
+                    let sideX: Double = part[i - 1].speedX + part[i + 1].speedX, sideY: Double = part[i - 1].speedY + part[i + 1].speedY
+                    let dx: Double = part[i].speedX - sideX / 2, dy: Double = part[i].speedY - sideY / 2
                     jolts.append((dx * dx + dy * dy).squareRoot())
                 }
                 let panX = middle(part.map(\.speedX)), panY = middle(part.map(\.speedY))

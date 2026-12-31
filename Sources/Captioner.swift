@@ -84,7 +84,8 @@ enum Captioner {
             var from = Int(max(before, span.from - 0.2) * rate)
             let to = min(sound.count, Int(min(after, span.to + 0.2) * rate))
             while Double(to - from) / rate > longest {
-                let cut = quietest(sound, Int((Double(from) / rate + longest - 10) * rate)..<from + Int(longest * rate), rate)
+                let window: Range<Int> = from + Int((longest - 10) * rate)..<from + Int(longest * rate)
+                let cut = quietest(sound, window, rate)
                 result.append(from..<cut)
                 from = cut
             }
@@ -96,10 +97,13 @@ enum Captioner {
     private static func quietest(_ sound: [Float], _ range: Range<Int>, _ rate: Double) -> Int {
         let size = Int(rate * 0.1)
         let starts = stride(from: range.lowerBound, to: range.upperBound - size, by: size)
-        let best = starts.min { a, b in
-            sound[a..<a + size].reduce(0) { $0 + $1 * $1 } < sound[b..<b + size].reduce(0) { $0 + $1 * $1 }
+        var best = range.lowerBound, least = Float.infinity
+        for start in starts {
+            var energy: Float = 0
+            for index in start..<start + size { energy += sound[index] * sound[index] }
+            if energy < least { least = energy; best = start }
         }
-        return (best ?? range.lowerBound) + size / 2
+        return best + size / 2
     }
 
     private static func recognize(_ sound: [Float], rate: Double, with recognizer: Recognizer) async throws -> [Word] {

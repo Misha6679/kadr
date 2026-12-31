@@ -87,8 +87,10 @@ enum Montage {
             let clip = result.clips[index]
             result.clips[index].markers = clip.markers.filter { $0.time >= clip.inPoint && $0.time < clip.outPoint }
             // Под музыкой шум ветра и обрывки голосов только мешают.
-            let known = library.footage[clip.fileName]?.speech[library.language] != nil || library.footage[clip.fileName]?.hasSound == false
-            result.clips[index].volume = !project.music.isEmpty && known && !speaks(clip, library) ? 0 : 1
+            let footage = library.footage[clip.fileName]
+            let known = footage?.speech[library.language] != nil || footage?.hasSound == false
+            let muted = known && !project.music.isEmpty && !speaks(clip, library)
+            result.clips[index].volume = muted ? 0 : 1
         }
         fitTransitions(&result.clips, words)
 
@@ -97,8 +99,10 @@ enum Montage {
         for index in result.clips.indices {
             // Склейка внутри одного плана дёргает картинку: небольшой наезд превращает рывок в смену крупности.
             let clip = result.clips[index], last = index > 0 ? result.clips[index - 1] : nil
-            let jump = last?.fileName == clip.fileName && last?.outPoint != clip.inPoint && clip.transition == nil
-                && last?.placement.scale == 1 && speaks(clip, library)
+            var jump = false
+            if let last, last.fileName == clip.fileName, last.outPoint != clip.inPoint, clip.transition == nil, last.placement.scale == 1 {
+                jump = speaks(clip, library)
+            }
             frame(&result.clips[index], library.footage[clip.fileName], result.aspect.renderSize, scale: jump ? 1.1 : 1)
         }
 
