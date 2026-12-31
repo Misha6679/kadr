@@ -86,5 +86,14 @@ final class TalkUITests: XCTestCase {
         XCTAssertEqual(actions.count, 2)
         sleep(2)
         shot("28c-app-answer")
+
+        // Автомонтаж: сначала разбор видео, потом запрос ждёт нажатия.
+        app.buttons["Автомонтаж"].firstMatch.tap()
+        let deliver = app.buttons["deliver"]
+        XCTAssertTrue(deliver.waitForExistence(timeout: 240), "разбор закончился")
+        shot("28d-montage-ready")
+        deliver.tap()
+        eventually("итог разбора и скопированный запрос") { actions.count == 4 }
+        shot("28e-montage-sent")
     }
 }

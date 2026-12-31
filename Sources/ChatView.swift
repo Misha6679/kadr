@@ -99,6 +99,7 @@ struct ChatView: View {
                     } else if let wish = chat.ready {
                         Button(viaApp ? "Скопировать запрос и открыть Claude" : "Отправить в \(model.service.title)") { deliver(wish) }
                             .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("deliver")
                     } else if viaApp {
                         if let correction = chat.correction {
                             Button("Скопировать исправление и открыть Claude") { carry(correction) }.buttonStyle(.bordered)
