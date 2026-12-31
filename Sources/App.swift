@@ -46,6 +46,7 @@ private struct Root: View {
     @State private var home = true
     @State private var page = Page.cut
     @State private var keyboard = false
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ZStack {
@@ -64,6 +65,10 @@ private struct Root: View {
             player.player.pause()
             player.seek(0)
             chat.reset()
+        }
+        .onChange(of: phase) { _, now in
+            // В фоне система не даёт разбирать кадры. Готовое сохранено, дальше продолжим с этого места.
+            if now == .background, chat.reading != nil { chat.stop() }
         }
         .onChange(of: store.project, initial: true) { _, project in
             player.load(project) { store.errorMessage = $0 }

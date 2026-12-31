@@ -227,7 +227,9 @@ final class ProjectStore: ObservableObject {
 
     /// Отдельная копия прежнего монтажа: история отмены живёт только до закрытия проекта.
     func keepCopy(of project: Project, _ note: String) {
-        store(ProjectFile(id: UUID(), name: "\(name) (\(note))", modified: Date(timeIntervalSinceNow: -1), project: project))
+        let base = "\(name) (\(note)", taken = Set(projects.map(\.name))
+        let title = taken.contains(base + ")") ? (2...).lazy.map { "\(base) \($0))" }.first { !taken.contains($0) } : nil
+        store(ProjectFile(id: UUID(), name: title ?? base + ")", modified: Date(timeIntervalSinceNow: -1), project: project))
     }
 
     /// Видео удалённого проекта уйдут с телефона при следующем запуске, если не нужны другим проектам.
@@ -275,6 +277,7 @@ final class ProjectStore: ObservableObject {
         guard aspect != project.aspect else { return }
         checkpoint()
         project.aspect = aspect
+        Montage.reframe(&project)
         save()
     }
 

@@ -121,7 +121,8 @@ final class MontageTests: XCTestCase {
         project.texts = [TextItem(text: "Старая", start: 0, duration: 600)]
         if music { project.music = [MusicItem(fileName: "song", title: "Песня", sourceDuration: 36000, start: 0, outPoint: 36000)] }
         var library = Library()
-        var talk = Footage(length: 20, first: 0, width: 1920, height: 1080)
+        var talk = Footage(covered: Span(from: 0, to: 20), first: 0, width: 1920, height: 1080)
+        talk.listened = true
         talk.hasSound = true
         talk.gaze = stride(from: 0, to: 20, by: 0.5).map { Footage.Gaze(time: $0, x: 0.7, height: 0.4) }
         talk.pieces = [Piece(from: 0, to: 20, shot: 0, blurred: false, light: 0.5, pan: 0, shake: 0)]
@@ -131,12 +132,14 @@ final class MontageTests: XCTestCase {
         for start in [1.0, 5, 10] {
             for index in 0..<4 { words.append(Captioner.Word("слово\(index)", start + Double(index) / 2, 0.5)) }
         }
-        talk.speech["ru-RU"] = words
+        talk.speech["ru-RU"] = Footage.Heard(words: words, until: 20, done: true)
         library.footage["talk"] = talk
         for (file, length) in [("beach", 10.0), ("walk", 8)] {
-            var silent = Footage(length: length, first: 0, width: 1080, height: 1920)
+            var silent = Footage(covered: Span(from: 0, to: length), first: 0, width: 1920, height: 1080)
+            silent.listened = true
             silent.hasSound = true
-            silent.speech["ru-RU"] = []
+            silent.speech["ru-RU"] = Footage.Heard(until: length, done: true)
+            silent.gaze = [Footage.Gaze(time: 2, x: 0.2, height: 0.3), Footage.Gaze(time: 2.5, x: 0.2, height: 0.3), Footage.Gaze(time: 3, x: 0.2, height: 0.3)]
             silent.pieces = [Piece(from: 0, to: 5, shot: 0, blurred: false, light: 0.5, pan: 0, shake: 0),
                              Piece(from: 5.5, to: length, shot: 1, blurred: false, light: 0.5, pan: 0, shake: 0)]
             library.footage[file] = silent
@@ -171,6 +174,7 @@ final class MontageTests: XCTestCase {
         XCTAssertEqual(result.overlays[0].start, result.start(of: 1))
         XCTAssertEqual(result.overlays[0].end, result.duration, "перебивка закрывает весь кусок вместе с вырезанной паузой")
         XCTAssertEqual(result.overlays[0].clip.volume, 0)
+        XCTAssertEqual(result.overlays[0].clip.placement, Placement(), "перебивка закрывает весь кадр")
 
         let lines = try XCTUnwrap(Montage.captions(result, library))
         XCTAssertEqual(lines.map(\.text).joined(separator: " ").components(separatedBy: " ").count, 12, "все слова по одному разу")
@@ -195,6 +199,11 @@ final class MontageTests: XCTestCase {
         }
         for clip in result.clips where clip.inPoint < 3000 { XCTAssertLessThanOrEqual(clip.outPoint, 3000, "не заходит на соседний план") }
         XCTAssertNotNil(result.clips[2].transition)
+        XCTAssertGreaterThan(result.clips[1].placement.x, 0.5, "лицо слева")
+        var wide = result
+        wide.aspect = .horizontal
+        Montage.reframe(&wide)
+        XCTAssertEqual(Set(wide.clips.map(\.placement.x)), [0], "в 16:9 прежний сдвиг открыл бы чёрную полосу")
 
         // Невошедший файл остаётся в запасе, и из него можно собрать новый вариант.
         XCTAssertEqual(Set(result.sources.map(\.fileName)), ["talk", "beach", "walk"])
@@ -207,6 +216,71 @@ final class MontageTests: XCTestCase {
 
         let quiet = try Montage.build([Montage.Segment(file: "beach", from: 0, to: 2)], in: sample(music: false).0, library).project
         XCTAssertEqual(quiet.clips[0].volume, 1, "без музыки звук клипа нужен")
+    }
+
+    /// Вырезанное пользователем не возвращается ни в разбор, ни в ролик; короткие слова на краю фразы не теряются.
+    func testKeptPartsAndShortWords() throws {
+        var (project, library) = sample(music: false)
+        // Из talk вырезана середина 4-8 с вместе со второй фразой.
+        var tail = project.clips[0]
+        tail.id = UUID()
+        project.clips[0].outPoint = 2400
+        tail.inPoint = 4800
+        tail.markers = [Marker(time: 6000, text: "Важно")]
+        project.clips.insert(tail, at: 1)
+        XCTAssertEqual(project.kept("talk"), [0..<2400, 4800..<12000])
+        let text = try XCTUnwrap(library.describe(project))
+        XCTAssertTrue(text.contains("ftalk: 0.00-4.00 и 8.00-20.00 с"), text)
+        XCTAssertFalse(text.contains("5.00-7.00"), "удалённая фраза не отправляется: \(text)")
+        XCTAssertTrue(text.contains("метка автора 10.00: Важно"), text)
+        let built = try Montage.build([Montage.Segment(file: "talk", from: 1, to: 12.1)], in: project, library).project
+        XCTAssertFalse(built.clips.contains { $0.inPoint < 4800 && $0.outPoint > 2400 }, "\(built.clips.map { ($0.inPoint, $0.outPoint) })")
+        XCTAssertEqual(built.clips.count, 2)
+        XCTAssertEqual(built.kept("talk"), [0..<2400, 4800..<12000], "и при следующей сборке тоже")
+        XCTAssertEqual(built.clips[1].markers.map(\.text), ["Важно"])
+
+        let guarded = Guarded([600..<642, 642..<900, 1260..<1320])   // «Я» 0,07 с слитно со следующим словом, «да» 0,1 с
+        XCTAssertLessThan(guarded.nearest(600) { _ in true }, 600, "«Я» остаётся")
+        XCTAssertGreaterThan(guarded.nearest(1320) { _ in true }, 1320, "«да» остаётся")
+
+        // Тихое слово перед громким: «не» на 9,3 с раньше участка, который начинается с 9,9.
+        library.footage["talk"]?.speech["ru-RU"]?.words.insert(Captioner.Word("не", 9.3, 0.2), at: 8)
+        let quiet = try Montage.build([Montage.Segment(file: "talk", from: 9.3, to: 12)], in: project, library).project
+        XCTAssertLessThanOrEqual(quiet.clips[0].inPoint, 5580, "«не» остаётся")
+    }
+
+    /// Музыка, до которой ролик не дотягивается, сдвигается к началу; клипы глушатся, только если она звучит.
+    func testMusicPlace() throws {
+        var (project, library) = sample(music: true)
+        project.music[0].start = 20000
+        let segments = [Montage.Segment(file: "beach", from: 0, to: 2), Montage.Segment(file: "walk", from: 1, to: 3)]
+        let moved = try Montage.build(segments, in: project, library)
+        XCTAssertEqual(moved.project.music[0].start, 0, moved.note)
+        XCTAssertEqual(Set(moved.project.clips.map(\.volume)), [0])
+        project.music[0].start = 1300
+        XCTAssertEqual(try Montage.build(segments, in: project, library).project.clips[0].volume, 1, "музыки здесь ещё нет")
+        project.music[0].start = 0
+        project.music[0].volume = 0
+        XCTAssertEqual(Set(try Montage.build(segments, in: project, library).project.clips.map(\.volume)), [1])
+        project.clips[1].volume = 0.3
+        XCTAssertEqual(try Montage.build(segments, in: project, library).project.clips[0].volume, 0.3, "громкость, которую поставил пользователь")
+        library.footage["beach"]?.listened = false
+        project.music[0].volume = 1
+        XCTAssertEqual(try Montage.build(segments, in: project, library).project.clips[0].volume, 0.3, "звук не прочитан: глушить нельзя")
+    }
+
+    func testCaptionsNeedKnownSpeech() throws {
+        let (project, library) = sample(music: false)
+        var built = try Montage.build([Montage.Segment(file: "talk", from: 1, to: 3)], in: project, library).project
+        XCTAssertEqual(Montage.captions(built, library)?.isEmpty, false)
+        built.overlays = [Overlay(clip: project.clips[1], start: 0)]
+        XCTAssertNil(Montage.captions(built, library), "голос в наложении нужно распознать")
+        built.overlays = []
+        var partial = library
+        partial.footage["talk"]?.speech["ru-RU"]?.missed = [Span(from: 2, to: 3)]
+        XCTAssertNil(Montage.captions(built, partial))
+        partial.language = "tr-TR"
+        XCTAssertEqual(partial.spoken().language, "ru-RU", "язык сменили, пока ответ был у Claude")
     }
 
     func testMontageCommand() throws {

@@ -4,24 +4,28 @@ import Foundation
 /// Места исходника, которые нельзя резать: слова или, если речь не распознана, громкие участки. Тики исходника.
 struct Guarded {
     let spans: [Range<Int64>]
+    private let middles: [Int64]   // середины самих слов, без запаса
 
     /// Запас 0,08 с до слова и 0,12 с после; если пауза короче, соседи делят её пополам.
     /// Участок длиннее 6 секунд — не слово, а сплошной звук: он ничего не запрещает.
     init(_ words: [Range<Int64>], before margin: Int64 = 48, after tail: Int64 = 72) {
         let words = words.filter { !$0.isEmpty }.sorted { $0.lowerBound < $1.lowerBound }
-        var result: [Range<Int64>] = []
+        var result: [Range<Int64>] = [], centers: [Int64] = []
         for (index, word) in words.enumerated() where word.upperBound - word.lowerBound <= 6 * ticksPerSecond {
             let before = index > 0 ? max(0, word.lowerBound - words[index - 1].upperBound) / 2 : margin
             let after = index + 1 < words.count ? max(0, words[index + 1].lowerBound - word.upperBound) / 2 : tail
             let from = max(0, word.lowerBound - min(margin, before)), to = word.upperBound + min(tail, after)
-            if to > from { result.append(from..<to) }
+            guard to > from else { continue }
+            result.append(from..<to)
+            centers.append((word.lowerBound + word.upperBound) / 2)
         }
         spans = result
+        middles = centers
     }
 
     init(_ footage: Footage?, language: String) {
         func ranges(_ spans: [Span]) -> [Range<Int64>] { spans.map { ticks($0.from)..<max(ticks($0.from), ticks($0.to)) } }
-        if let words = footage?.speech[language] {
+        if let words = footage?.words(language) {
             self.init(ranges(words.map { Span(from: $0.start, to: $0.end) }))
         } else {
             // У громких участков запас уже есть, второй закрыл бы настоящую паузу.
@@ -29,15 +33,13 @@ struct Guarded {
         }
     }
 
-    func cut(by time: Int64) -> Range<Int64>? { spans.first { $0.lowerBound < time && time < $0.upperBound } }
-
-    func touches(_ range: Range<Int64>) -> Bool { spans.contains { $0.overlaps(range) } }
-
-    /// Ближайший край слова, которое резала бы эта точка: слово целиком уходит в одну сторону.
+    /// Слово, которое резала бы эта точка, целиком уходит в одну сторону. Сторону решает середина самого слова:
+    /// по расстоянию до краёв с запасом короткое «я» или «не» на краю фразы выпадало бы.
     func nearest(_ time: Int64, _ fits: (Int64) -> Bool) -> Int64 {
-        guard let span = cut(by: time) else { return time }
-        let edges = [span.lowerBound, span.upperBound].filter { abs($0 - time) <= 360 && fits($0) }
-        return edges.min { abs($0 - time) < abs($1 - time) } ?? time
+        guard let index = spans.firstIndex(where: { $0.lowerBound < time && time < $0.upperBound }) else { return time }
+        let span = spans[index]
+        let sides = time <= middles[index] ? [span.lowerBound, span.upperBound] : [span.upperBound, span.lowerBound]
+        return sides.first { abs($0 - time) <= 360 && fits($0) } ?? time
     }
 }
 
@@ -56,88 +58,104 @@ enum Montage {
     static let shortest = ticksPerSecond * 2 / 5   // 0,4 с на экране
 
     static func build(_ segments: [Segment], in project: Project, _ library: Library) throws -> (project: Project, note: String) {
-        let stock = project.footageClips
-        let samples = Dictionary(stock.map { ($0.fileName, $0) }, uniquingKeysWith: { first, _ in first })
+        let samples = Dictionary(project.footageClips.map { ($0.fileName, $0) }, uniquingKeysWith: { first, _ in first })
         let words = samples.mapValues { Guarded(library.footage[$0.fileName], language: library.language) }
+        let kept = samples.mapValues { project.kept($0.fileName) }
         var result = project
         result.clips = []
         result.overlays = []
         result.texts = []
-        result.sources = stock
+        result.sources = project.stock
 
-        // Клипы каждого куска: в речи их может быть несколько, между ними вырезанные паузы.
+        // Клипы каждого куска: их несколько, если внутри были паузы или место, вырезанное пользователем.
         var groups: [(segment: Segment, clips: Range<Int>)] = []
         for segment in segments {
             guard let sample = samples[segment.file], let guarded = words[segment.file] else { continue }
-            let low = max(sample.inPoint, Int64(((library.footage[segment.file]?.first ?? 0) * Double(ticksPerSecond)).rounded(.up)))
-            var clip = fresh(sample)
-            clip.speed = segment.speed
-            clip.inPoint = clamp(ticks(min(segment.from, segment.to)), low, sample.outPoint)
-            clip.outPoint = clamp(ticks(max(segment.from, segment.to)), low, sample.outPoint)
-            guard clip.outPoint - clip.inPoint >= ticksPerSecond * 3 / 10 else { continue }
-            tidy(&clip, guarded, low: low, high: sample.outPoint)
-            clip.transition = segment.transition.map { Transition(kind: $0, duration: ticksPerSecond * 3 / 10) }
-            let parts = speaks(clip, library) ? withoutPauses(clip, library.footage[segment.file]?.loud, guarded) : [clip]
-            groups.append((segment, result.clips.count..<result.clips.count + parts.count))
-            result.clips += parts
+            let first = Int64(((library.footage[segment.file]?.first ?? 0) * Double(ticksPerSecond)).rounded(.up))
+            let from = ticks(min(segment.from, segment.to)), to = ticks(max(segment.from, segment.to))
+            let place = result.clips.count
+            for part in kept[segment.file] ?? [] {
+                var clip = fresh(sample)
+                clip.speed = segment.speed
+                clip.inPoint = max(from, part.lowerBound, first)
+                clip.outPoint = min(to, part.upperBound)
+                guard clip.outPoint - clip.inPoint >= ticksPerSecond * 3 / 10 else { continue }
+                tidy(&clip, guarded, low: max(part.lowerBound, first), high: part.upperBound)
+                if result.clips.count == place { clip.transition = segment.transition.map { Transition(kind: $0, duration: ticksPerSecond * 3 / 10) } }
+                result.clips += speaks(clip, library) ? withoutPauses(clip, library.footage[segment.file]?.loud, guarded) : [clip]
+            }
+            if result.clips.count > place { groups.append((segment, place..<result.clips.count)) }
         }
-        guard !result.clips.isEmpty else { throw ChatError.message("No usable segments: each needs at least 0.3 seconds inside the source file") }
-        let skipped = segments.count - groups.count
+        guard !result.clips.isEmpty else { throw ChatError.message("No usable segments: each needs at least 0.3 seconds inside the kept parts of the source") }
+        var note = "Автомонтаж: кусков \(groups.count), длина "
+        var remarks: [String] = []
+        if groups.count < segments.count { remarks.append("негодных кусков пропущено: \(segments.count - groups.count)") }
         for index in result.clips.indices {
             let clip = result.clips[index]
             result.clips[index].markers = clip.markers.filter { $0.time >= clip.inPoint && $0.time < clip.outPoint }
-            // Под музыкой шум ветра и обрывки голосов только мешают.
-            let footage = library.footage[clip.fileName]
-            let known = footage?.speech[library.language] != nil || footage?.hasSound == false
-            let muted = known && !project.music.isEmpty && !speaks(clip, library)
-            result.clips[index].volume = muted ? 0 : 1
         }
         fitTransitions(&result.clips, words)
 
-        let beats = project.music.flatMap { item in library.tunes[item.fileName]?.rhythm.map { Self.beats($0, in: item) } ?? [] }.sorted()
-        let moved = snap(&result, to: beats, samples, library)
-        for index in result.clips.indices {
-            // Склейка внутри одного плана дёргает картинку: небольшой наезд превращает рывок в смену крупности.
-            let clip = result.clips[index], last = index > 0 ? result.clips[index - 1] : nil
-            var jump = false
-            if let last, last.fileName == clip.fileName, last.outPoint != clip.inPoint, clip.transition == nil, last.placement.scale == 1 {
-                jump = speaks(clip, library)
-            }
-            frame(&result.clips[index], library.footage[clip.fileName], result.aspect.renderSize, scale: jump ? 1.1 : 1)
+        // Песню могли поставить на место, до которого новый ролик не дотягивается: он вышел бы немым.
+        if let start = result.music.map(\.start).min(), start >= result.duration {
+            for index in result.music.indices { result.music[index].start -= start }
+            remarks.append("музыка сдвинута к началу")
         }
+        let beats = result.music.flatMap { item in library.tunes[item.fileName]?.rhythm.map { Self.beats($0, in: item) } ?? [] }.sorted()
+        let moved = snap(&result, to: beats, kept, library)
+        if moved > 0 { remarks.insert("в ритм попало склеек: \(moved)", at: 0) }
 
         let starts = result.starts
+        for index in result.clips.indices {
+            let clip = result.clips[index], start = starts[index], end = start + clip.duration
+            // Под музыкой шум ветра и обрывки голосов только мешают. Но глушим, лишь когда она здесь и правда звучит.
+            let covered = result.music.contains { $0.volume > 0 && $0.start <= start + 60 && $0.end >= end - 60 }
+            if covered, library.footage[clip.fileName]?.isSilent(seconds(clip.inPoint), seconds(clip.outPoint), library.language) == true {
+                result.clips[index].volume = 0
+            }
+            // Склейка внутри одного плана дёргает картинку: небольшой наезд превращает рывок в смену крупности.
+            if index > 0, clip.fill, !clip.blurredBackground, clip.transition == nil, speaks(clip, library) {
+                let last = result.clips[index - 1]
+                if last.fileName == clip.fileName, last.outPoint != clip.inPoint, last.placement.scale == 1 { result.clips[index].placement.scale = 1.1 }
+            }
+            frame(&result.clips[index], library.footage[clip.fileName], result.aspect.renderSize)
+        }
+
         for (segment, clips) in groups {
             let start = starts[clips.lowerBound], end = starts[clips.upperBound - 1] + result.clips[clips.upperBound - 1].duration
             if let text = segment.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                 result.texts.append(TextItem(text: text, start: start, duration: min(end - start, 3 * ticksPerSecond), y: 0.22, size: 0.085))
             }
             if let cover = segment.cover, let sample = samples[cover.file] {
+                // У конца файла перебивка начинается раньше, чтобы закрыть весь кусок.
+                let wanted = ticks(cover.from), need = end - start
+                let parts = kept[cover.file] ?? []
+                guard let part = parts.first(where: { $0.contains(wanted) }) ?? parts.max(by: { $0.count < $1.count }) else { continue }
                 var clip = fresh(sample)
-                clip.inPoint = clamp(ticks(cover.from), sample.inPoint, sample.outPoint)
-                clip.outPoint = min(sample.outPoint, clip.inPoint + end - start)
-                guard clip.outPoint - clip.inPoint >= ticksPerSecond / 2 else { continue }
+                clip.inPoint = clamp(wanted, part.lowerBound, max(part.lowerBound, part.upperBound - need))
+                clip.outPoint = min(part.upperBound, clip.inPoint + need)
+                guard clip.outPoint - clip.inPoint >= ticksPerSecond / 2 else {
+                    remarks.append("перебивка не поместилась")
+                    continue
+                }
                 clip.volume = 0
                 clip.markers = []
-                frame(&clip, library.footage[cover.file], result.aspect.renderSize, scale: 1)
+                // Кадр по центру: наложение обрезается до сдвига, и сбоку выглянуло бы основное видео.
                 result.overlays.append(Overlay(clip: clip, start: start))
             }
         }
 
-        var note = "Автомонтаж: кусков \(groups.count), длина \(timeLabel(result.duration))"
-        if moved > 0 { note += ", в ритм попало склеек: \(moved)" }
-        if skipped > 0 { note += ", слишком коротких пропущено: \(skipped)" }
-        if let end = project.music.map(\.end).max(), end < result.duration { note += ", музыка короче ролика" }
-        return (result, note)
+        note += timeLabel(result.duration)
+        if let end = result.music.map(\.end).max(), end < result.duration { remarks.append("музыка короче ролика") }
+        return (result, ([note] + remarks).joined(separator: ", "))
     }
 
-    /// Чистый клип того же файла: цвет и эффекты остаются, прежний монтаж — нет.
+    /// Чистый клип того же файла: цвет, эффекты и громкость остаются, прежний монтаж — нет.
     private static func fresh(_ sample: Clip) -> Clip {
         var clip = sample
         clip.id = UUID()
         clip.speed = 1
         clip.ramp = []
-        clip.volume = 1
         clip.placement = Placement()
         clip.keyframes = []
         clip.transition = nil
@@ -182,7 +200,12 @@ enum Montage {
             }
             parts.append(from..<to)
         }
-        guard let first = parts.first, parts.count > 1 || Int64(first.count) >= need else { return [clip] }
+        guard let first = parts.first, let last = parts.last, parts.count > 1 || Int64(first.count) >= need else { return [clip] }
+        // Тихое слово на краю куска распознаватель тоже слышал: «не надо так» нельзя превратить в «надо так».
+        let opening = words.spans.first { $0.upperBound > clip.inPoint && $0.lowerBound + 120 < first.lowerBound }?.lowerBound ?? first.lowerBound
+        let ending = words.spans.last { $0.lowerBound < clip.outPoint && $0.upperBound > last.upperBound + 120 }?.upperBound ?? last.upperBound
+        parts[0] = max(clip.inPoint, min(opening, first.lowerBound))..<parts[0].upperBound
+        parts[parts.count - 1] = parts[parts.count - 1].lowerBound..<min(clip.outPoint, max(ending, last.upperBound))
         return parts.enumerated().map { index, part in
             var piece = clip
             piece.inPoint = part.lowerBound
@@ -226,7 +249,7 @@ enum Montage {
 
     /// Двигает концы клипов без речи так, чтобы видимая склейка (середина перехода) попала на удар.
     /// Идёт слева направо: начало клипа уже окончательное. Возвращает число попавших склеек.
-    static func snap(_ project: inout Project, to beats: [Int64], _ samples: [String: Clip], _ library: Library) -> Int {
+    static func snap(_ project: inout Project, to beats: [Int64], _ kept: [String: [Range<Int64>]], _ library: Library) -> Int {
         guard !beats.isEmpty else { return 0 }
         let frame = ticksPerSecond / Int64(project.frameRate)
         var moved = 0
@@ -238,8 +261,8 @@ enum Montage {
             let cut = start + clip.duration - overlap + overlap / 2
             let room = min(ticksPerSecond * 35 / 100, clip.duration * 3 / 10)
             let least = max(shortest, 2 * own, 2 * overlap)
-            // Не заходим на соседний план, за выбранное пользователем и на то, что покажет следующий клип.
-            var last = samples[clip.fileName]?.outPoint ?? clip.sourceDuration
+            // Не заходим на соседний план, на вырезанное пользователем и на то, что покажет следующий клип.
+            var last = kept[clip.fileName]?.first { $0.lowerBound <= clip.inPoint && $0.upperBound >= clip.outPoint }?.upperBound ?? clip.outPoint
             if let footage = library.footage[clip.fileName] {
                 last = min(last, max(clip.outPoint, ticks(footage.shotEnd(at: seconds(clip.outPoint - 1)))))
             }
@@ -261,12 +284,21 @@ enum Montage {
 
     // MARK: - Кадр
 
-    private static func frame(_ clip: inout Clip, _ footage: Footage?, _ canvas: CGSize, scale: Double) {
-        guard clip.fill, !clip.blurredBackground else { return }
-        clip.placement.scale = scale
+    /// Сдвигает обрезанный кадр к лицу. Без разбора или запаса по ширине ставит его по центру.
+    private static func frame(_ clip: inout Clip, _ footage: Footage?, _ canvas: CGSize) {
+        guard clip.fill, !clip.blurredBackground, clip.keyframes.isEmpty else { return }
+        clip.placement.x = 0
         guard let footage, let focus = footage.focus(seconds(clip.inPoint), seconds(clip.outPoint)) else { return }
-        let x = shift(toward: focus, source: CGSize(width: footage.width, height: footage.height), canvas: canvas, scale: scale)
+        let x = shift(toward: focus, source: CGSize(width: footage.width, height: footage.height), canvas: canvas, scale: clip.placement.scale)
         if abs(x) >= 0.03 { clip.placement.x = x }
+    }
+
+    /// Смена формата: сдвиги, посчитанные под прежний кадр, в новом открыли бы чёрную полосу.
+    static func reframe(_ project: inout Project) {
+        guard !project.sources.isEmpty else { return }
+        for index in project.clips.indices where project.clips[index].placement.scale >= 1 {
+            frame(&project.clips[index], Library.read(Footage.self, project.clips[index].fileName), project.aspect.renderSize)
+        }
     }
 
     /// Сдвиг клипа, при котором точка u (0...1 по ширине повёрнутого исходника) встаёт в середину кадра.
@@ -282,9 +314,14 @@ enum Montage {
 
     /// Строки субтитров из уже распознанных слов. nil, если для звучащих клипов слов ещё нет: тогда нужно распознавание.
     static func captions(_ project: Project, _ library: Library) -> [TextItem]? {
+        // Голос в наложении слышен, а слов оттуда здесь нет.
+        guard project.overlays.allSatisfy({ $0.clip.volume == 0 }) else { return nil }
         for clip in project.clips where clip.volume > 0 {
-            guard let footage = library.footage[clip.fileName] else { return nil }
-            if footage.hasSound, footage.speech[library.language] == nil { return nil }
+            guard let footage = library.footage[clip.fileName], footage.listened else { return nil }
+            guard footage.hasSound else { continue }
+            guard let heard = footage.speech[library.language], heard.done else { return nil }
+            let from = seconds(clip.inPoint), to = seconds(clip.outPoint)
+            if heard.missed.contains(where: { $0.from < to && $0.to > from }) { return nil }
         }
         let starts = project.starts
         var result: [TextItem] = []

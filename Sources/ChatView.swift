@@ -15,7 +15,9 @@ struct ChatView: View {
     @State private var settings = false
     @FocusState private var typing: Bool
     @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var phase
+    /// Службы, для которых пользователь согласился отправлять расшифровку речи.
+    @AppStorage("montageConsent") private var consent = ""
+    @State private var asking: String?
 
     private var mayLook: Binding<Bool> { model.service == .claude ? $claudeMayLook : $geminiMayLook }
     private var ready: Bool { viaApp || chat.hasKey(model.service) }
@@ -34,9 +36,19 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, typing ? 8 : PageMenu.inset)
-        .onChange(of: phase) { _, now in
-            // В фоне система не даёт разбирать кадры. Готовое сохранено, дальше продолжим с этого места.
-            if now == .background, chat.reading != nil { chat.stop() }
+        // Речь разобрана не на том языке: разбираем заново, кадры при этом берутся готовые.
+        .onChange(of: language) { _, _ in if let wish = chat.ready { montage(wish, always: true) } }
+        .confirmationDialog("Отправить расшифровку речи?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+                            titleVisibility: .visible, presenting: asking) { wish in
+            Button("Отправлять в \(model.service.company)") {
+                consent += " " + model.service.rawValue
+                montage(wish)
+            }
+            Button("Отмена", role: .cancel) { draft = wish }
+        } message: { _ in
+            Text(model.service == .gemini
+                 ? "Для автомонтажа в Google уйдёт расшифровка всей речи из ваших видео и описание кадров. На бесплатном тарифе Google использует присланное, и его могут читать люди."
+                 : "Для автомонтажа в Anthropic уйдёт расшифровка всей речи из ваших видео и описание кадров.")
         }
         .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: mayLook, viaApp: $viaApp) }
     }
@@ -82,8 +94,10 @@ struct ChatView: View {
                             ProgressView()
                             Text(status).foregroundStyle(.secondary)
                         }
-                    } else if viaApp, let wish = chat.ready {
-                        Button("Скопировать запрос и открыть Claude") { carry(chat.handOff(wish, store: store, player: player)) }
+                    } else if let wish = chat.paused {
+                        Button("Продолжить разбор") { montage(wish) }.buttonStyle(.borderedProminent)
+                    } else if let wish = chat.ready {
+                        Button(viaApp ? "Скопировать запрос и открыть Claude" : "Отправить в \(model.service.title)") { deliver(wish) }
                             .buttonStyle(.borderedProminent)
                     } else if viaApp {
                         if let correction = chat.correction {
@@ -135,7 +149,7 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             if viaApp {
                 Text("Напишите, что изменить. Kadr скопирует запрос и откроет Claude: вставьте его там, а готовый ответ скопируйте и вставьте сюда. Ключ не нужен, тратятся лимиты вашей подписки Claude.")
-                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Для автомонтажа — ещё расшифровку речи и краткое описание кадров, их Kadr делает на телефоне. Видео, звук и сами кадры не отправляются.")
+                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Для автомонтажа и правок собранного им ролика — ещё расшифровку речи и краткое описание кадров. Видео, звук и сами кадры в Claude не отправляются. Речь распознаёт телефон, а если модели для языка на нём нет — Apple.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(viaApp ? "Например:" : "Напишите, что изменить в ролике. Например:").foregroundStyle(.secondary)
@@ -165,6 +179,7 @@ struct ChatView: View {
                 }
             } label: { Text(language.prefix(2).uppercased()).font(.footnote.weight(.semibold)) }
                 .accessibilityLabel("Язык речи в видео")
+                .disabled(chat.busy)
             Spacer()
             if viaApp {
                 // Системная кнопка вставки: с ней iOS не спрашивает разрешение на чужой буфер обмена.
@@ -210,14 +225,20 @@ struct ChatView: View {
         }
     }
 
-    private func montage(_ wish: String) {
+    private func montage(_ wish: String, always: Bool = false) {
+        if !viaApp, !consent.contains(model.service.rawValue) {
+            asking = wish
+            return
+        }
         player.player.pause()
-        chat.prepareMontage(wish, store: store, waits: viaApp) {
-            if viaApp {
-                carry(chat.handOff(wish, store: store, player: player))
-            } else {
-                chat.send(wish, model: model, mayLook: mayLook.wrappedValue, montage: true, store: store, player: player)
-            }
+        chat.prepareMontage(wish, store: store, waits: viaApp, always: always) { deliver(wish) }
+    }
+
+    private func deliver(_ wish: String) {
+        if viaApp {
+            carry(chat.handOff(wish, montage: true, store: store, player: player))
+        } else {
+            chat.send(wish, model: model, mayLook: mayLook.wrappedValue, montage: true, store: store, player: player)
         }
     }
 
@@ -252,7 +273,7 @@ private struct KeyForm: View {
         case .claude:
             return "В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Для автомонтажа — ещё расшифровка речи и описание кадров. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата."
         case .gemini:
-            return "В Google отправляются ваши сообщения и описание проекта: тексты надписей, субтитров и маркеров, названия песен. На бесплатном тарифе Google использует их для улучшения своих продуктов, и их могут читать люди: не пишите личного. Автомонтаж отправляет туда же расшифровку всей речи из ваших видео. Кадры не отправляются, пока вы не включите это в настройках чата."
+            return "В Google отправляются ваши сообщения и описание проекта: тексты надписей, субтитров и маркеров, названия песен. На бесплатном тарифе Google использует их для улучшения своих продуктов, и их могут читать люди: не пишите личного. Автомонтаж отправляет туда же расшифровку всей речи из ваших видео и описание кадров. Кадры не отправляются, пока вы не включите это в настройках чата."
         }
     }
 

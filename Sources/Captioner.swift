@@ -25,7 +25,8 @@ enum Captioner {
         defer { try? FileManager.default.removeItem(at: audio) }
         let sound = try await SoundFile.read(audio, from: 0, to: seconds(project.duration), rate: rate, channels: 1)[0]
         let loud = Loudness.active(sound, rate: rate)?.map { Span(from: $0.lowerBound, to: $0.upperBound) }
-        return group(try await words(in: sound, rate: rate, loud: loud, with: engine) { _ in }, limit: project.duration)
+        let heard = try await words(in: sound, rate: rate, loud: loud, after: Footage.Heard(), with: engine) { _, _ in }
+        return group(heard.words, limit: project.duration)
     }
 
     static func recognizer(_ locale: Locale) async throws -> Recognizer {
@@ -43,20 +44,37 @@ enum Captioner {
 
     // MARK: - Распознавание
 
-    /// Слова со временем от начала звука. Звук идёт частями между паузами: одним куском распознавание
-    /// на устройстве теряет текст до длинной паузы, а на сервере задача ограничена минутой.
-    static func words(in sound: [Float], rate: Double, loud: [Span]?, with recognizer: Recognizer,
-                      progress: (Double) async -> Void) async throws -> [Word] {
-        var result: [Word] = []
-        let pieces = parts(of: sound, rate: rate, loud: loud)
+    /// Слова со временем файла: start — с какой секунды начинается звук. Звук идёт частями между паузами: одним куском
+    /// распознавание на устройстве теряет текст до длинной паузы, а на сервере задача ограничена минутой.
+    /// after — готовое с прошлого раза, save получает каждый новый шаг и долю сделанного.
+    static func words(in sound: [Float], rate: Double, start: Double = 0, loud: [Span]?, after ready: Footage.Heard,
+                      with recognizer: Recognizer, save: (Footage.Heard, Double) async -> Void) async throws -> Footage.Heard {
+        var result = ready
+        let inside = loud?.map { Span(from: $0.from - start, to: $0.to - start) }
+        let pieces = parts(of: sound, rate: rate, loud: inside)
         for (index, part) in pieces.enumerated() {
             try Task.checkCancellation()
-            let start = Double(part.lowerBound) / rate
-            let found = try await recognize(Array(sound[part]), rate: rate, with: recognizer)
-            result += found.map { Word($0.text, start + $0.start, $0.duration) }
-            await progress(Double(index + 1) / Double(pieces.count))
+            let from = start + Double(part.lowerBound) / rate, to = start + Double(part.upperBound) / rate
+            guard to > result.until + 0.01 else { continue }
+            var found: [Word]?
+            do {
+                found = try await recognize(Array(sound[part]), rate: rate, with: recognizer)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Одна сбойная часть не должна стоить всей речи. А если не вышла и первая, дело не в ней.
+                do { found = try await recognize(Array(sound[part]), rate: rate, with: recognizer) } catch let again {
+                    if again is CancellationError || result.words.isEmpty { throw again }
+                    result.missed.append(Span(from: from, to: to))
+                }
+            }
+            result.words += (found ?? []).map { trimmed(Word($0.text, from + $0.start, $0.duration), loud) }
+            result.until = to
+            await save(result, Double(index + 1) / Double(pieces.count))
         }
-        return result.sorted { $0.start < $1.start }.map { trimmed($0, loud) }
+        result.words.sort { $0.start < $1.start }
+        result.done = true
+        return result
     }
 
     /// Последнему слову перед паузой распознаватель нередко приписывает и саму паузу.

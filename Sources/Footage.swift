@@ -10,32 +10,57 @@ struct Footage: Codable, Equatable {
         var height: Double     // доля высоты кадра
     }
 
+    /// Распознанная речь. Пополняется по частям: остановка на середине не теряет готового.
+    struct Heard: Codable, Equatable {
+        var words: [Captioner.Word] = []
+        var until = 0.0        // до какой секунды файла распознано
+        var missed: [Span] = []   // части, на которых распознаватель сбоил
+        var done = false
+    }
+
     static let version = 1
     var version = Footage.version
-    var length: Double         // секунды файла
+    var covered: Span          // какая часть файла разобрана
     var first: Double          // начало видеодорожки, не всегда 0
     var width: Double, height: Double
+    var step = 0.5             // как часто смотрели на кадр
     var pieces: [Piece] = []
     var gaze: [Gaze] = []
+    var listened = false       // звук прочитан; без этого «звука нет» сказать нельзя
     var hasSound = false
     var loud: [Span]?          // nil — разница между тихим и громким мала, о паузах судить нельзя
-    /// Слова по языкам. Нет языка — ещё не распознавали или не вышло.
-    var speech: [String: [Captioner.Word]] = [:]
+    var speech: [String: Heard] = [:]   // по языкам
+
+    /// Слова на этом языке. nil — ещё не распознаны.
+    func words(_ language: String) -> [Captioner.Word]? {
+        guard let heard = speech[language], heard.done else { return nil }
+        return heard.words
+    }
+
+    /// Точно ли в этом промежутке никто не говорит.
+    func isSilent(_ from: Double, _ to: Double, _ language: String) -> Bool {
+        guard listened else { return false }
+        if !hasSound { return true }
+        guard let heard = speech[language], heard.done, !heard.missed.contains(where: { $0.from < to && $0.to > from }) else { return false }
+        return !heard.words.contains { $0.start + $0.duration / 2 >= from && $0.start + $0.duration / 2 < to }
+    }
 
     /// Куда смотреть в этом промежутке: лица, а если их почти нет — центр внимания.
     func focus(_ from: Double, _ to: Double) -> Double? {
         func middle(_ values: [Double]) -> Double? { values.isEmpty ? nil : values.sorted()[values.count / 2] }
         let near = pieces.filter { $0.from < to && $0.to > from }
-        let seen = gaze.filter { $0.time >= from - 0.3 && $0.time <= to + 0.3 }.map(\.x)
-        // Замеры идут раз в полсекунды. Лицо мелькнуло один раз — это ещё не герой кадра.
-        if Double(seen.count) >= max(1, (to - from) / 0.5 * 0.3) { return middle(seen) }
+        let margin = step * 0.6
+        let seen = gaze.filter { $0.time >= from - margin && $0.time <= to + margin }.map(\.x)
+        // Лицо мелькнуло один раз — это ещё не герой кадра.
+        let enough = max(1, (to - from) / step * 0.3)
+        if Double(seen.count) >= enough { return middle(seen) }
         return middle(near.compactMap(\.focus))
     }
 
     /// До какой секунды тянется план, в котором лежит это место.
     func shotEnd(at time: Double) -> Double {
-        guard let shot = pieces.last(where: { $0.from <= time })?.shot else { return length }
-        return pieces.last { $0.shot == shot }?.to ?? length
+        guard let shot = pieces.last(where: { $0.from <= time })?.shot else { return covered.to }
+        return pieces.last { $0.shot == shot }?.to ?? covered.to
     }
 }
 
@@ -111,18 +136,30 @@ struct Library {
         return result
     }
 
-    func words(_ file: String) -> [Captioner.Word] { footage[file]?.speech[language] ?? [] }
+    func words(_ file: String) -> [Captioner.Word] { footage[file]?.words(language) ?? [] }
+
+    /// Язык могли сменить, пока ответ был у Claude: тогда берём тот, на котором речь распознана.
+    func spoken() -> Library {
+        guard !footage.values.contains(where: { $0.words(language) != nil }),
+              let other = footage.values.flatMap({ item in item.speech.filter { $0.value.done }.keys }).first else { return self }
+        var result = self
+        result.language = other
+        return result
+    }
 }
 
 extension Project {
     /// По одному образцу на каждый исходный файл: и те, что в монтаже, и отложенные в запас прошлой сборкой.
-    /// Границы — самые широкие из тех, что оставил пользователь: отрезанное им раньше обратно не предлагаем.
+    /// Границы — от начала первой до конца последней оставленной части, сами части отдаёт kept.
     var footageClips: [Clip] {
         var result: [Clip] = []
         for clip in clips + overlays.map(\.clip) {
             if let index = result.firstIndex(where: { $0.fileName == clip.fileName }) {
                 result[index].inPoint = min(result[index].inPoint, clip.inPoint)
                 result[index].outPoint = max(result[index].outPoint, clip.outPoint)
+                result[index].volume = max(result[index].volume, clip.volume)
+                let known = Set(result[index].markers.map(\.id))
+                result[index].markers += clip.markers.filter { !known.contains($0.id) }
             } else {
                 var plain = clip
                 // Наложение стоит уменьшенным в углу, а на основной дорожке займёт весь кадр.
@@ -130,67 +167,131 @@ extension Project {
                 result.append(plain)
             }
         }
-        for spare in sources {
-            if let index = result.firstIndex(where: { $0.fileName == spare.fileName }) {
-                result[index].inPoint = spare.inPoint
-                result[index].outPoint = spare.outPoint
-                result[index].markers = spare.markers
+        for file in Set(sources.map(\.fileName)) {
+            let spare = sources.filter { $0.fileName == file }
+            let low = spare.map(\.inPoint).min() ?? 0, high = spare.map(\.outPoint).max() ?? 0
+            guard let index = result.firstIndex(where: { $0.fileName == file }) else { continue }
+            result[index].inPoint = min(low, result[index].inPoint)
+            result[index].outPoint = max(high, result[index].outPoint)
+            // Нули под музыкой поставил прошлый автомонтаж, а не пользователь.
+            result[index].volume = spare[0].volume
+            // Метки вне нынешних клипов удалить было нельзя, а те, что внутри, пользователь мог и убрать.
+            let shown = clips.filter { $0.fileName == file }
+            let known = Set(result[index].markers.map(\.id))
+            result[index].markers += spare[0].markers.filter { marker in
+                !known.contains(marker.id) && !shown.contains { marker.time >= $0.inPoint && marker.time < $0.outPoint }
+            }
+        }
+        for spare in sources where !result.contains(where: { $0.fileName == spare.fileName }) {
+            var whole = spare
+            whole.outPoint = sources.filter { $0.fileName == spare.fileName }.map(\.outPoint).max() ?? spare.outPoint
+            result.append(whole)
+        }
+        for index in result.indices { result[index].markers.sort { $0.time < $1.time } }
+        return result
+    }
+
+    /// Части файла, которые оставил пользователь. Вырезанное им не показываем Claude и не возвращаем в ролик.
+    func kept(_ file: String) -> [Range<Int64>] {
+        let used = (clips + overlays.map(\.clip) + sources).filter { $0.fileName == file }
+        var result: [Range<Int64>] = []
+        for clip in used.sorted(by: { $0.inPoint < $1.inPoint }) where clip.outPoint > clip.inPoint {
+            if let last = result.last, clip.inPoint <= last.upperBound {
+                result[result.count - 1] = last.lowerBound..<max(last.upperBound, clip.outPoint)
             } else {
-                result.append(spare)
+                result.append(clip.inPoint..<clip.outPoint)
             }
         }
         return result
+    }
+
+    /// Запас для следующих сборок: образец на каждую оставленную часть каждого файла.
+    var stock: [Clip] {
+        footageClips.flatMap { clip in
+            kept(clip.fileName).enumerated().map { index, part in
+                var piece = clip
+                if index > 0 { piece.id = UUID() }
+                piece.inPoint = part.lowerBound
+                piece.outPoint = part.upperBound
+                return piece
+            }
+        }
     }
 }
 
 /// Разбирает файлы проекта и складывает результат в кэш по одному: остановка не теряет готового.
 enum FootageReader {
+    struct Report {
+        var summary: String
+        var problems: [String]
+        var files: Int   // сколько видео удалось разобрать
+    }
+
     private static let rate = 16000.0
 
-    /// Возвращает строки для пользователя: что нашлось и что не получилось.
     static func prepare(_ project: Project, language: String,
-                        progress: @escaping @MainActor (String, Double) -> Void) async throws -> [String] {
+                        progress: @escaping @MainActor (String, Double) -> Void) async throws -> Report {
         let clips = project.footageClips
-        let total = clips.reduce(0) { $0 + seconds($1.sourceDuration) }
+        let total = clips.reduce(0) { $0 + seconds($1.outPoint - $1.inPoint) }
         // Много материала — смотрим реже, иначе разбор займёт минуты.
         let step = max(0.5, total / 600)
         var problems: [String] = []
         var recognizer: Captioner.Recognizer?
-        var refused = false
-        var spoken = 0.0
+        var refused = false, unheard = false
+        var spoken = 0.0, files = 0
         for (index, clip) in clips.enumerated() {
             let name = clips.count == 1 ? "видео" : "видео \(index + 1) из \(clips.count)"
             let base = Double(index) / Double(clips.count), share = 1 / Double(clips.count)
+            // Лишний час записи, от которого оставили десять секунд, не разбираем.
+            let need = Span(from: max(0, seconds(clip.inPoint) - 1), to: min(seconds(clip.sourceDuration), seconds(clip.outPoint) + 1))
             do {
-                var ready = Library.read(Footage.self, clip.fileName)
-                if ready?.version != Footage.version { ready = nil }
-                if ready == nil {
+                var footage: Footage
+                if let ready = Library.read(Footage.self, clip.fileName), ready.version == Footage.version,
+                   ready.covered.from <= need.from + 0.05, ready.covered.to >= need.to - 0.05 {
+                    footage = ready
+                } else {
                     await progress("Смотрю \(name)", base)
-                    let found = try await look(clip.url, step: step, target: max(3, total / 120)) { done in
+                    footage = try await look(clip.url, need, step: step, target: max(3, total / 120)) { done in
                         await progress("Смотрю \(name)", base + share * 0.7 * done)
                     }
-                    Library.write(found, clip.fileName)
-                    ready = found
+                    Library.write(footage, clip.fileName)
                 }
-                guard var footage = ready else { continue }
-                if footage.hasSound, footage.speech[language] == nil, !refused, !isFake {
+                files += 1
+                if !footage.listened || (footage.hasSound && footage.words(language) == nil && !refused && !isFake) {
                     await progress("Слушаю \(name)", base + share * 0.7)
-                    do {
-                        if recognizer == nil { recognizer = try await Captioner.recognizer(Locale(identifier: language)) }
-                    } catch {
-                        // Нет разрешения или языка: для остальных файлов будет то же самое.
-                        refused = true
-                        problems.append("Речь не разобрана: " + error.localizedDescription)
-                    }
-                    if let recognizer {
-                        let sound = try await SoundFile.read(clip.url, from: 0, to: footage.length, rate: rate, channels: 1)[0]
-                        footage.speech[language] = try await Captioner.words(in: sound, rate: rate, loud: footage.loud, with: recognizer) { done in
-                            await progress("Слушаю \(name)", base + share * (0.7 + 0.3 * done))
+                    let sound = try await hear(clip.url, &footage)
+                    Library.write(footage, clip.fileName)
+                    if footage.hasSound, footage.words(language) == nil, !refused, !isFake {
+                        do {
+                            if recognizer == nil {
+                                recognizer = try await Captioner.recognizer(Locale(identifier: language))
+                                if recognizer?.supportsOnDeviceRecognition == false {
+                                    problems.append("На телефоне нет модели для этого языка, речь распознаёт Apple на своих серверах")
+                                }
+                            }
+                        } catch {
+                            // Нет разрешения или языка: для остальных файлов будет то же самое.
+                            refused = true
+                            problems.append("Речь не разобрана: " + error.localizedDescription)
                         }
-                        Library.write(footage, clip.fileName)
+                        if let recognizer {
+                            let ready = footage
+                            footage.speech[language] = try await Captioner.words(
+                                in: sound, rate: rate, start: footage.covered.from, loud: footage.loud,
+                                after: footage.speech[language] ?? Footage.Heard(), with: recognizer
+                            ) { heard, done in
+                                var part = ready
+                                part.speech[language] = heard
+                                Library.write(part, clip.fileName)
+                                await progress("Слушаю \(name)", base + share * (0.7 + 0.3 * done))
+                            }
+                            Library.write(footage, clip.fileName)
+                            if footage.speech[language]?.missed.isEmpty == false { problems.append("Часть речи не распознана: \(name)") }
+                        }
                     }
                 }
-                spoken += (footage.speech[language] ?? []).reduce(0) { $0 + $1.duration }
+                if footage.hasSound, footage.words(language) == nil { unheard = true }
+                spoken += (footage.words(language) ?? []).reduce(0) { $0 + $1.duration }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -210,12 +311,12 @@ enum FootageReader {
                 problems.append("Музыка «\(item.title)» не разобрана: \(error.localizedDescription)")
             }
         }
-        var found = [clips.count == 1 ? "Видео разобрано" : "Видео разобрано: \(clips.count)"]
-        found.append(spoken >= 1 ? "речи \(timeLabel(ticks(spoken)))" : "речи нет")
+        var found = [clips.count == 1 && files == 1 ? "Видео разобрано" : "Разобрано видео: \(files) из \(clips.count)"]
+        if spoken >= 1 { found.append("речи \(timeLabel(ticks(spoken)))") } else if !unheard { found.append("речи нет") }
         if project.music.isEmpty { found.append("музыки нет, добавить можно на Edit") } else {
             found.append(bpm.map { "музыка \(Int($0.rounded())) уд/мин" } ?? "ритм музыки не найден")
         }
-        return [found.joined(separator: ", ")] + problems
+        return Report(summary: found.joined(separator: ", "), problems: problems, files: files)
     }
 
     /// Проверка экрана без настоящего распознавания: оно спросило бы разрешение.
@@ -225,6 +326,20 @@ enum FootageReader {
         #else
         return false
         #endif
+    }
+
+    /// Звук разобранной части. Файл без дорожки — это тишина, а ошибка чтения — нет: её запоминать нельзя.
+    static func hear(_ url: URL, _ footage: inout Footage) async throws -> [Float] {
+        let part = footage.covered
+        var sound: [Float] = []
+        do {
+            sound = try await SoundFile.read(url, from: part.from, to: part.to, rate: rate, channels: 1)[0]
+        } catch EditorError.noAudio {}
+        try Task.checkCancellation()
+        footage.listened = true
+        footage.hasSound = sound.contains { abs($0) > 0.001 }
+        footage.loud = Loudness.active(sound, rate: rate)?.map { Span(from: part.from + $0.lowerBound, to: part.from + $0.upperBound) }
+        return sound
     }
 
     static func listen(_ item: MusicItem) async throws -> Tune {
@@ -240,21 +355,25 @@ enum FootageReader {
     // MARK: - Картинка
 
     /// Пары кадров через 1/15 секунды: по одиночным не видно ни движения, ни дрожания.
-    static func look(_ url: URL, step: Double, target: Double, progress: (Double) async -> Void) async throws -> Footage {
+    static func look(_ url: URL, _ part: Span, step: Double, target: Double, progress: (Double) async -> Void) async throws -> Footage {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw EditorError.noVideo }
-        let (range, size, transform) = try await track.load(.timeRange, .naturalSize, .preferredTransform)
+        let (range, size, transform, frames) = try await track.load(.timeRange, .naturalSize, .preferredTransform, .nominalFrameRate)
         let turned = CGRect(origin: .zero, size: size).applying(transform)
-        let first = max(0, range.start.seconds), end = range.end.seconds
-        var result = Footage(length: end, first: first, width: Double(abs(turned.width)), height: Double(abs(turned.height)))
+        let first = max(0, range.start.seconds), begin = max(first, part.from), end = min(range.end.seconds, part.to)
+        guard end > begin else { throw EditorError.footage("кадры не читаются") }
+        var result = Footage(covered: Span(from: part.from, to: part.to), first: first,
+                             width: Double(abs(turned.width)), height: Double(abs(turned.height)), step: step)
+        // У медленного видео второй кадр пары должен быть уже другим.
+        let gap = max(1.0 / 15, frames > 0 ? 1.5 / Double(frames) : 0)
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 640, height: 640)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        let moments = Array(stride(from: first, to: max(first + 0.01, end - 0.1), by: step))
-        let times = moments.flatMap { [$0, $0 + 1.0 / 15] }.map { CMTime(seconds: $0, preferredTimescale: 6000) }
+        let moments = Array(stride(from: begin, to: max(begin + 0.01, end - gap - 0.04), by: step))
+        let times = moments.flatMap { [$0, $0 + gap] }.map { CMTime(seconds: $0, preferredTimescale: 6000) }
         let order = Dictionary(zip(times.map(\.value), times.indices), uniquingKeysWith: { first, _ in first })
         var looks: [Glance] = []
         var failed = 0
@@ -280,11 +399,12 @@ enum FootageReader {
         looks.sort { $0.time < $1.time }
         // Приложение свернули или файл повреждён: такой разбор запоминать нельзя.
         guard failed * 5 <= times.count, !looks.isEmpty else { throw EditorError.footage("кадры не читаются") }
-        result.pieces = Piece.split(looks, from: first, length: end, target: target)
+        result.pieces = Piece.split(looks, from: begin, length: end, target: target)
 
         // Содержание внутри куска почти не меняется: хватает среднего кадра.
         generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 5)
         generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 5)
+        var blind = 0
         let log = (try? await Encoding.of(url)).map { $0.curve.peak > 1 } ?? false
         for index in result.pieces.indices {
             try Task.checkCancellation()
@@ -295,14 +415,13 @@ enum FootageReader {
             result.pieces[index].faceHeight = faces.map(\.height).max() ?? 0
             if let image = try? await generator.image(at: CMTime(seconds: (piece.from + piece.to) / 2, preferredTimescale: 6000)).image {
                 Eye.describe(image, &result.pieces[index])
+            } else {
+                blind += 1
             }
             await progress(0.8 + 0.2 * Double(index + 1) / Double(result.pieces.count))
         }
 
-        if let sound = try? await SoundFile.read(url, from: 0, to: end, rate: rate, channels: 1)[0] {
-            result.hasSound = sound.contains { abs($0) > 0.001 }
-            result.loud = Loudness.active(sound, rate: rate)?.map { Span(from: $0.lowerBound, to: $0.upperBound) }
-        }
+        guard blind * 2 <= result.pieces.count else { throw EditorError.footage("кадры не читаются") }
         try Task.checkCancellation()
         return result
     }
@@ -373,24 +492,38 @@ extension Library {
         if project.music.isEmpty { lines.append("Музыки нет") }
         // Много похожих строк только мешают выбирать: у файлов без речи показываем лучшие куски.
         let limit = max(3, 60 / max(1, clips.count))
-        for clip in clips { lines += describe(clip, limit: min(limit, 14)) }
+        for clip in clips { lines += describe(clip, in: project, limit: min(limit, 14)) }
         return lines.joined(separator: "\n")
     }
 
-    private func describe(_ clip: Clip, limit: Int) -> [String] {
+    private func describe(_ clip: Clip, in project: Project, limit: Int) -> [String] {
         let from = seconds(clip.inPoint), to = seconds(clip.outPoint)
         let name = EditorCommands.tag(file: clip.fileName)
         guard let footage = footage[clip.fileName] else { return ["\(name): \(Self.range(from, to)) с, не разобран"] }
-        var head: [String] = ["\(Self.range(from, to)) с"]
+        let kept = project.kept(clip.fileName).map { Span(from: seconds($0.lowerBound), to: seconds($0.upperBound)) }
+        var head: [String] = [kept.map { Self.range($0.from, $0.to) }.joined(separator: " и ") + " с"]
         head.append(footage.width > footage.height ? "горизонтальное" : "вертикальное")
-        let words = self.words(clip.fileName).filter { $0.start < to && $0.end > from }
-        if !footage.hasSound { head.append("без звука") } else if footage.speech[language] == nil { head.append("речь не распознана") } else {
-            head.append(words.isEmpty ? "речи нет" : "есть речь")
+        let words = self.words(clip.fileName).filter { word in
+            let middle = word.start + word.duration / 2
+            return kept.contains { middle >= $0.from && middle < $0.to }
         }
+        if !footage.listened { head.append("звук не прочитан") } else if !footage.hasSound { head.append("без звука") } else {
+            head.append(footage.words(language) == nil ? "речь не распознана" : words.isEmpty ? "речи нет" : "есть речь")
+        }
+        if clip.volume == 0 { head.append("звук выключен автором") }
         var lines = ["\(name): " + head.joined(separator: ", ")]
-        let inside = footage.pieces.filter { $0.from < to - 0.3 && $0.to > from + 0.3 }
+        // Куски на границе вырезанного места показываем только оставленной частью.
+        var inside: [Piece] = []
+        for part in kept {
+            for piece in footage.pieces where piece.from < part.to - 0.3 && piece.to > part.from + 0.3 {
+                var shown = piece
+                shown.from = max(piece.from, part.from)
+                shown.to = min(piece.to, part.to)
+                inside.append(shown)
+            }
+        }
         let best = inside.sorted { $0.quality > $1.quality }.prefix(words.isEmpty ? limit : 4).sorted { $0.from < $1.from }
-        for piece in best { lines.append("  кадр " + Self.describe(piece, max(from, piece.from), min(to, piece.to))) }
+        for piece in best { lines.append("  кадр " + Self.describe(piece, piece.from, piece.to)) }
         for marker in clip.markers where !marker.text.isEmpty { lines.append("  метка автора \(Self.time(seconds(marker.time))): \(marker.text)") }
         for phrase in Self.phrases(words) {
             let place = Self.range(phrase[0].start, phrase[phrase.count - 1].end)

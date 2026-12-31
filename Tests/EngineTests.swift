@@ -1032,12 +1032,17 @@ final class EngineTests: XCTestCase {
         let url = try await addTone(to: try await makeVideo(
             transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 360, ty: 0), seconds: 4))
         var steps: [Double] = []
-        let footage = try await FootageReader.look(url, step: 0.5, target: 3) { steps.append($0) }
+        var footage = try await FootageReader.look(url, Span(from: 0, to: 4), step: 0.5, target: 3) { steps.append($0) }
+        _ = try await FootageReader.hear(url, &footage)
         XCTAssertEqual([footage.width, footage.height], [360, 640], "размер после поворота")
-        XCTAssertEqual(footage.length, 4, accuracy: 0.1)
-        XCTAssertTrue(footage.hasSound)
+        XCTAssertTrue(footage.listened && footage.hasSound)
         XCTAssertEqual(footage.pieces.map(\.shot), [0], "\(footage.pieces)")
-        XCTAssertEqual(try XCTUnwrap(footage.pieces.last).to, footage.length, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(footage.pieces.last).to, 4, accuracy: 0.1)
+        // Файл без звука — это тишина, а не ошибка.
+        let silent = try await makeVideo(seconds: 1)
+        var quiet = try await FootageReader.look(silent, Span(from: 0, to: 1), step: 0.5, target: 3) { _ in }
+        _ = try await FootageReader.hear(silent, &quiet)
+        XCTAssertTrue(quiet.listened && !quiet.hasSound)
         XCTAssertGreaterThan(steps.count, 4)
         Library.write(footage, url.lastPathComponent)
         XCTAssertEqual(Library.read(Footage.self, url.lastPathComponent), footage)

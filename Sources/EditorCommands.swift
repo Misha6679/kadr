@@ -48,6 +48,7 @@ enum EditorCommands {
         var parts: [String] = []
         if let aspect = try args.choice("aspect", Aspect.self) {
             project.aspect = aspect
+            Montage.reframe(&project)
             parts.append("формат \(aspect.rawValue)")
         }
         if let rate = try args.number("frame_rate", 1...240) {
