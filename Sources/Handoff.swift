@@ -107,7 +107,8 @@ enum Handoff {
             let line = line.trimmingCharacters(in: .whitespaces)
             return !line.hasPrefix("```") && !["[", "]", ",", "{", "}", "]}"].contains(line)
         }
-        return Answer(note: lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), commands: commands, cut: cut)
+        let note = lines.joined(separator: "\n").replacingOccurrences(of: "\n\\s*\n", with: "\n\n", options: .regularExpression)
+        return Answer(note: note.trimmingCharacters(in: .whitespacesAndNewlines), commands: commands, cut: cut)
     }
 
     private static func rebuilds(_ items: [[String: Any]]) -> Bool { items.contains { $0["name"] as? String == "build_montage" } }
