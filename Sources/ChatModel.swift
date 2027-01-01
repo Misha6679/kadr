@@ -291,6 +291,8 @@ final class ChatModel: ObservableObject {
             defer { busy = false }
             do {
                 let answer = try Handoff.read(text)
+                // Разбора может не быть: систему попросили освободить место или Kadr обновили. Без него монтаж собрался бы вслепую.
+                if answer.commands.contains(where: { $0.name == "build_montage" }) { try await readAgain(store.project) }
                 try await apply(answer.commands, store, player)
                 if !answer.note.isEmpty { entries.append(Entry(kind: .answer, text: answer.note)) }
             } catch is CancellationError {
@@ -307,13 +309,34 @@ final class ChatModel: ObservableObject {
         }
     }
 
+    private func readAgain(_ project: Project) async throws {
+        guard project.footageClips.contains(where: { Library.ready($0) == nil }) else { return }
+        let current = session
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            if session == current { reading = nil }
+        }
+        let report = try await FootageReader.prepare(project, language: language) { [weak self] text, share in
+            if self?.session == current { self?.reading = (text, share) }
+        }
+        try Task.checkCancellation()
+        entries.append(Entry(kind: .action, text: report.summary))
+        entries += report.problems.map { Entry(kind: .problem, text: $0) }
+    }
+
+    /// Названия команд для сообщений пользователю.
+    private static let titles = ["update_clip": "правка клипа", "split_clip": "разрез", "move_clip": "перестановка", "delete_items": "удаление",
+                                 "set_keyframes": "анимация", "add_text": "надпись", "update_text": "правка надписи", "update_music": "музыка",
+                                 "add_color_node": "новая нода", "set_color": "цвет", "set_project": "формат"]
+
     private func apply(_ commands: [Handoff.Command], _ store: ProjectStore, _ player: PlayerModel) async throws {
         let start = store.project
         var draft = start
         var names: [String: String] = [:]
         var notes: [String] = []
         var focus: Range<Int64>?
-        var trouble: String?
+        var troubles: [String] = []
         let library = Library.load(for: start, language: language).spoken()
         let builds = commands.contains { $0.name == "build_montage" }
         for (index, command) in commands.enumerated() {
@@ -324,7 +347,7 @@ final class ChatModel: ObservableObject {
                 } catch let error where !(error is CancellationError) {
                     // Собранный ролик важнее субтитров: их можно сделать отдельно.
                     if builds {
-                        trouble = "Субтитры не получились: \(error.localizedDescription)"
+                        troubles.append("Субтитры не получились: \(error.localizedDescription)")
                         continue
                     }
                     throw ChatError.message("Субтитры не получились, проект не изменён: \(error.localizedDescription)")
@@ -343,6 +366,9 @@ final class ChatModel: ObservableObject {
                 }
             } catch ChatError.unchanged {
                 continue
+            } catch let error where builds && command.name != "build_montage" {
+                // Ролик собирается заново, поэтому от одной неудачной мелочи остальное не зависит. Возвращать весь ответ в Claude незачем.
+                troubles.append("Не применилось, \(Self.titles[command.name] ?? command.name): \(error.localizedDescription)")
             } catch {
                 throw Handoff.Rejection(reason: "Command \(index + 1) of \(commands.count), \(command.name): \(error.localizedDescription)")
             }
@@ -356,7 +382,7 @@ final class ChatModel: ObservableObject {
         store.edit { $0 = draft }
         if builds { assembled = draft }
         entries += notes.map { Entry(kind: .action, text: $0) }
-        if let trouble { entries.append(Entry(kind: .problem, text: trouble)) }
+        entries += troubles.map { Entry(kind: .problem, text: $0) }
         reveal(focus, player)
     }
 

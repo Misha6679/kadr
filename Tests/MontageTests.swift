@@ -308,7 +308,7 @@ final class MontageTests: XCTestCase {
         let start = project
         let bad: [[[String: Any]]] = [
             [], [["source": "fnone", "from": 0, "to": 2]], [["source": "ftalk", "from": 0]],
-            [["source": "ftalk", "from": 0, "to": 2, "end": 3]], [["source": "ftalk", "from": 50, "to": 60]]
+            [["source": "ftalk", "from": 50, "to": 60]]
         ]
         for list in bad {
             XCTAssertThrowsError(try EditorCommands.run("build_montage", ["segments": list], on: &project, library: library), "\(list)")
@@ -320,6 +320,13 @@ final class MontageTests: XCTestCase {
         XCTAssertEqual(project.clips.map(\.fileName), ["talk", "walk"])
         XCTAssertEqual(project.clips[1].speed, 2)
         XCTAssertEqual((outcome.reply["clips"] as? [[String: Any]])?.map { $0["source"] as? String }, ["ftalk", "fwalk"])
+        // Из-за мелочей ответ обратно в Claude не возвращаем.
+        let messy: [[String: Any]] = [["source": "FTALK ", "from": "1,0", "to": "3.0s", "end": 3, "transition": "zoom-blur-9000", "text": 5],
+                                      ["source": "fnone", "from": 0, "to": 2], ["source": "fwalk", "from": 2, "to": 4, "cover": "нет"]]
+        var mended = start
+        let result = try EditorCommands.run("build_montage", ["segments": messy, "title": "Лето"], on: &mended, library: library)
+        XCTAssertEqual(mended.clips.map(\.fileName), ["talk", "walk"])
+        XCTAssertTrue(result.note.contains("непонятных кусков пропущено: 1"), result.note)
         // Без разбора монтаж тоже собирается, просто без подгонки.
         _ = try EditorCommands.run("build_montage", ["segments": list], on: &project)
         XCTAssertEqual(project.clips.count, 2)

@@ -80,10 +80,19 @@ enum Montage {
 
         // Клипы каждого куска: их несколько, если внутри были паузы или место, вырезанное пользователем.
         var groups: [(segment: Segment, clips: Range<Int>)] = []
+        var used: [String: [Range<Int64>]] = [:]
+        var settled = 0
         for segment in segments {
             guard let sample = samples[segment.file], let guarded = words[segment.file] else { continue }
             let first = Int64(((library.footage[segment.file]?.first ?? 0) * Double(ticksPerSecond)).rounded(.up))
-            let from = ticks(min(segment.from, segment.to)), to = ticks(max(segment.from, segment.to))
+            var from = ticks(min(segment.from, segment.to)), to = ticks(max(segment.from, segment.to))
+            var room: Range<Int64>?
+            // Речь важнее камеры: кусок со словами остаётся на месте.
+            if to > from, !speaks(from..<to, segment.file, library) {
+                let (range, place) = settle(from..<to, library.footage[segment.file], kept[segment.file] ?? [], used[segment.file] ?? [], sample.markers)
+                if abs(range.lowerBound - from) > 60 || abs(range.upperBound - to) > 60 { settled += 1 }
+                (from, to, room) = (range.lowerBound, range.upperBound, place)
+            }
             let place = result.clips.count
             for part in kept[segment.file] ?? [] {
                 var clip = fresh(sample)
@@ -91,7 +100,10 @@ enum Montage {
                 clip.inPoint = max(from, part.lowerBound, first)
                 clip.outPoint = min(to, part.upperBound)
                 guard clip.outPoint - clip.inPoint >= ticksPerSecond * 3 / 10 else { continue }
-                tidy(&clip, guarded, low: max(part.lowerBound, first), high: part.upperBound)
+                let low = max(part.lowerBound, first, room?.lowerBound ?? 0), high = min(part.upperBound, room?.upperBound ?? .max)
+                guard high - low >= ProjectStore.minClip else { continue }
+                tidy(&clip, guarded, low: low, high: high)
+                used[segment.file, default: []].append(clip.inPoint..<clip.outPoint)
                 if result.clips.count == place { clip.transition = segment.transition.map { Transition(kind: $0, duration: ticksPerSecond * 3 / 10) } }
                 result.clips += speaks(clip, library) ? withoutPauses(clip, library.footage[segment.file]?.loud, guarded) : [clip]
             }
@@ -101,6 +113,7 @@ enum Montage {
         var note = "Автомонтаж: кусков \(groups.count), длина "
         var remarks: [String] = []
         if groups.count < segments.count { remarks.append("негодных кусков пропущено: \(segments.count - groups.count)") }
+        if settled > 0 { remarks.append("начало и конец кадра уточнены: \(settled)") }
         fitTransitions(&result.clips, words)
 
         // Песню могли поставить на место, до которого новый ролик не дотягивается: он вышел бы немым.
@@ -140,7 +153,8 @@ enum Montage {
                 let parts = kept[cover.file] ?? []
                 guard let part = parts.first(where: { $0.contains(wanted) }) ?? parts.max(by: { $0.count < $1.count }) else { continue }
                 var clip = fresh(sample)
-                clip.inPoint = clamp(wanted, part.lowerBound, max(part.lowerBound, part.upperBound - need))
+                let ready = settle(wanted..<wanted + need, library.footage[cover.file], [part], [], sample.markers).range
+                clip.inPoint = clamp(ready.lowerBound, part.lowerBound, max(part.lowerBound, part.upperBound - need))
                 clip.outPoint = min(part.upperBound, clip.inPoint + need)
                 guard clip.outPoint - clip.inPoint >= ticksPerSecond / 2 else {
                     remarks.append("перебивка не поместилась")
@@ -174,13 +188,56 @@ enum Montage {
     }
 
     private static func speaks(_ clip: Clip, _ library: Library) -> Bool {
-        library.words(clip.fileName).contains { word in
-            let middle = ticks(word.start + word.duration / 2)
-            return middle >= clip.inPoint && middle < clip.outPoint
-        }
+        clip.outPoint > clip.inPoint && speaks(clip.inPoint..<clip.outPoint, clip.fileName, library)
+    }
+
+    private static func speaks(_ range: Range<Int64>, _ file: String, _ library: Library) -> Bool {
+        library.words(file).contains { range.contains(ticks($0.start + $0.duration / 2)) }
     }
 
     // MARK: - Границы
+
+    /// Переносит кусок без речи туда, где камера уже готова и ещё не опускается. Длина по возможности та же.
+    /// room — рабочая часть, за которую этот кусок выходить не должен; nil — ход камеры не измерен.
+    static func settle(_ wanted: Range<Int64>, _ footage: Footage?, _ kept: [Range<Int64>], _ used: [Range<Int64>],
+                       _ markers: [Marker]) -> (range: Range<Int64>, room: Range<Int64>?) {
+        var rooms: [Range<Int64>] = []
+        for take in footage?.takes ?? [] {
+            for part in kept {
+                let low = max(part.lowerBound, Int64((take.from * Double(ticksPerSecond)).rounded(.up))), high = min(part.upperBound, ticks(take.to))
+                if high - low >= shortest { rooms.append(low..<high) }
+            }
+        }
+        // Меньше нуля — расстояние до рабочей части.
+        func common(_ room: Range<Int64>) -> Int64 { min(room.upperBound, wanted.upperBound) - max(room.lowerBound, wanted.lowerBound) }
+        guard let room = rooms.max(by: { common($0) < common($1) }) else { return (wanted, nil) }
+        // Автор сам отметил место вне рабочей части: значит, оно ему нужно.
+        if markers.contains(where: { wanted.contains($0.time) && !room.contains($0.time) }) { return (wanted, nil) }
+
+        let length = min(wanted.count, room.count)
+        func fitted(_ start: Int64) -> Range<Int64> {
+            let from = clamp(start, room.lowerBound, room.upperBound - Int64(length))
+            return from..<from + Int64(length)
+        }
+        func repeats(_ range: Range<Int64>) -> Bool {
+            used.contains { Int(min($0.upperBound, range.upperBound) - max($0.lowerBound, range.lowerBound)) * 2 > range.count }
+        }
+        var range = fitted(wanted.lowerBound)
+        // После переноса кусок мог лечь на уже показанное место: ищем рядом свободное.
+        if repeats(range), !repeats(wanted) {
+            let free = used.flatMap { [fitted($0.upperBound), fitted($0.lowerBound - Int64(length))] }.filter { !repeats($0) }
+            range = free.min { abs($0.lowerBound - wanted.lowerBound) < abs($1.lowerBound - wanted.lowerBound) } ?? range
+        }
+        // Улыбку или смех не обрываем на самом сильном месте.
+        let near = (footage?.feelings(seconds(range.lowerBound) - 0.6, seconds(range.upperBound) + 0.6) ?? []).map { ticks($0.peak) }
+        if let peak = near.first(where: { $0 > range.upperBound - 150 && $0 < range.upperBound + 360 }) {
+            range = range.lowerBound..<max(range.upperBound, min(room.upperBound, peak + 240))
+        }
+        if let peak = near.first(where: { $0 > range.lowerBound - 360 && $0 < range.lowerBound + 60 }) {
+            range = min(range.lowerBound, max(room.lowerBound, peak - 180))..<range.upperBound
+        }
+        return (range, room)
+    }
 
     /// Минимум и целые слова.
     static func tidy(_ clip: inout Clip, _ words: Guarded, low: Int64, high: Int64) {

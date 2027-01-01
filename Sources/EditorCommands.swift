@@ -379,35 +379,33 @@ enum EditorCommands {
 
     // MARK: - Автомонтаж
 
-    /// Мелкие неточности чисел исправляет Montage: иначе каждая стоила бы пользователю ещё одного похода в Claude.
-    private static func buildMontage(_ args: Arguments, _ project: inout Project, _ library: Library) throws -> Outcome {
+    /// Мелкие неточности исправляют Arguments и Montage: иначе каждая стоила бы пользователю ещё одного похода в Claude.
+    private static func buildMontage(_ strict: Arguments, _ project: inout Project, _ library: Library) throws -> Outcome {
+        let args = strict.loose
         guard let list = try args.objects("segments"), !list.isEmpty else { throw ChatError.message("segments is required") }
         let files = Dictionary(project.footageClips.map { (tag(file: $0.fileName), $0.fileName) }, uniquingKeysWith: { first, _ in first })
-        func file(_ args: Arguments) throws -> String {
-            let wanted = try args.required("source")
-            guard let found = files[wanted.lowercased()] else {
-                throw ChatError.message("There is no source \(wanted). Sources: \(files.keys.sorted().joined(separator: ", "))")
-            }
-            return found
+        func file(_ args: Arguments) throws -> String? {
+            files[(try args.string("source") ?? "").trimmingCharacters(in: .whitespaces).lowercased()]
         }
-        let segments = try list.map { entry -> Montage.Segment in
-            guard let from = try entry.number("from"), let to = try entry.number("to") else {
-                throw ChatError.message("Every segment needs source, from and to")
+        var skipped = 0
+        let segments = try list.compactMap { entry -> Montage.Segment? in
+            guard let source = try file(entry), let from = try entry.number("from"), let to = try entry.number("to") else {
+                skipped += 1
+                return nil
             }
-            var segment = Montage.Segment(file: try file(entry), from: from, to: to)
+            var segment = Montage.Segment(file: source, from: from, to: to)
             segment.speed = clamp(try entry.number("speed") ?? 1, 0.25, 4)
-            segment.transition = try entry.string("transition", oneOf: ["none"] + TransitionKind.allCases.map(\.rawValue))
-                .flatMap(TransitionKind.init(rawValue:))
+            segment.transition = try entry.string("transition").flatMap(TransitionKind.init(rawValue:))
             segment.text = try entry.string("text")
-            if let cover = try entry.object("cover") {
-                segment.cover = (try file(cover), try cover.number("from") ?? 0)
-                try cover.checkUnknown()
-            }
-            try entry.checkUnknown()
+            if let cover = try entry.object("cover"), let source = try file(cover) { segment.cover = (source, try cover.number("from") ?? 0) }
             return segment
         }
-        let (built, note) = try Montage.build(segments, in: project, library)
-        project = built
+        guard !segments.isEmpty else {
+            throw ChatError.message("No usable segments: each needs source, from and to. Sources: \(files.keys.sorted().joined(separator: ", "))")
+        }
+        let built = try Montage.build(segments, in: project, library)
+        let note = skipped > 0 ? built.note + ", непонятных кусков пропущено: \(skipped)" : built.note
+        project = built.project
         let clips = project.clips.map { describe(project, clip: $0.id) }
         return Outcome(reply: ["ok": true, "duration": number(seconds(project.duration)), "clips": clips], note: note,
                        focus: 0..<min(project.duration, ticksPerSecond))
@@ -580,9 +578,19 @@ enum EditorCommands {
 /// Входные данные команды. Ошибки читает модель и исправляется сама, поэтому они на английском и с подсказкой.
 final class Arguments {
     private let values: [String: Any]
+    private let forgiving: Bool
     private var used: Set<String> = []
 
-    init(_ values: [String: Any]) { self.values = values }
+    init(_ values: [String: Any], forgiving: Bool = false) {
+        self.values = values
+        self.forgiving = forgiving
+    }
+
+    /// Та же команда без придирок: число может быть строкой, значение не того вида и лишние поля пропускаются.
+    var loose: Arguments {
+        used = Set(values.keys)
+        return Arguments(values, forgiving: true)
+    }
 
     private func value(_ key: String) -> Any? {
         used.insert(key)
@@ -592,7 +600,11 @@ final class Arguments {
 
     func number(_ key: String, _ range: ClosedRange<Double>? = nil) throws -> Double? {
         guard let found = value(key) else { return nil }
+        if forgiving, let text = found as? String {
+            return Double(text.trimmingCharacters(in: CharacterSet(charactersIn: " sс")).replacingOccurrences(of: ",", with: ".")).flatMap { $0.isFinite ? $0 : nil }
+        }
         guard let number = found as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else {
+            if forgiving { return nil }
             throw ChatError.message("\(key) must be a number")
         }
         if let range, !range.contains(number.doubleValue) {
@@ -616,7 +628,10 @@ final class Arguments {
 
     func string(_ key: String, oneOf options: [String]? = nil) throws -> String? {
         guard let found = value(key) else { return nil }
-        guard let text = found as? String else { throw ChatError.message("\(key) must be a string") }
+        guard let text = found as? String else {
+            if forgiving { return nil }
+            throw ChatError.message("\(key) must be a string")
+        }
         if let options, !options.contains(text) { throw ChatError.message("\(key) must be one of: \(options.joined(separator: ", "))") }
         return text
     }
@@ -638,14 +653,17 @@ final class Arguments {
 
     func object(_ key: String) throws -> Arguments? {
         guard let found = value(key) else { return nil }
-        guard let fields = found as? [String: Any] else { throw ChatError.message("\(key) must be an object") }
-        return Arguments(fields)
+        guard let fields = found as? [String: Any] else {
+            if forgiving { return nil }
+            throw ChatError.message("\(key) must be an object")
+        }
+        return Arguments(fields, forgiving: forgiving)
     }
 
     func objects(_ key: String) throws -> [Arguments]? {
         guard let found = value(key) else { return nil }
         guard let list = found as? [[String: Any]] else { throw ChatError.message("\(key) must be a list of objects") }
-        return list.map(Arguments.init)
+        return list.map { Arguments($0, forgiving: forgiving) }
     }
 
     /// Незнакомое поле — почти всегда опечатка: лучше сказать, чем молча пропустить.

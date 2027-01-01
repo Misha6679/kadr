@@ -53,8 +53,8 @@ struct ChatView: View {
             Button("Отмена", role: .cancel) { if let wish = asked.wish { draft = wish } }
         } message: { _ in
             Text(model.service == .gemini
-                 ? "Для автомонтажа в Google уйдёт расшифровка всей речи из ваших видео и описание кадров. На бесплатном тарифе Google использует присланное, и его могут читать люди."
-                 : "Для автомонтажа в Anthropic уйдёт расшифровка всей речи из ваших видео и описание кадров.")
+                 ? "Для автомонтажа в Google уйдёт расшифровка всей речи из ваших видео, описание кадров и эмоций на лицах. На бесплатном тарифе Google использует присланное, и его могут читать люди."
+                 : "Для автомонтажа в Anthropic уйдёт расшифровка всей речи из ваших видео, описание кадров и эмоций на лицах.")
         }
         .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: mayLook, viaApp: $viaApp) }
     }
@@ -108,7 +108,7 @@ struct ChatView: View {
                             .accessibilityIdentifier("deliver")
                     } else if viaApp {
                         if let correction = chat.correction {
-                            Button("Скопировать исправление и открыть Claude") { carry(correction) }.buttonStyle(.bordered)
+                            Button("Попросить Claude исправить") { carry(correction) }.buttonStyle(.bordered)
                         }
                     } else if chat.canRetry(with: model) {
                         Button("Продолжить") {
@@ -158,8 +158,8 @@ struct ChatView: View {
     private var hints: some View {
         VStack(alignment: .leading, spacing: 8) {
             if viaApp {
-                Text("Напишите, что изменить. Kadr скопирует запрос и откроет Claude: вставьте его там, а готовый ответ скопируйте и вставьте сюда. Ключ не нужен, тратятся лимиты вашей подписки Claude.")
-                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Для автомонтажа и правок собранного им ролика — ещё расшифровку речи и краткое описание кадров. Видео, звук и сами кадры в Claude не отправляются. Речь распознаёт телефон, а если модели для языка на нём нет — Apple.")
+                Text("Напишите, что изменить. Kadr скопирует запрос и откроет Claude: вставьте его там, а готовый ответ скопируйте и вставьте сюда, правки применятся сразу. Ключ не нужен, тратятся лимиты вашей подписки Claude.")
+                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Для автомонтажа и правок собранного им ролика — ещё расшифровку речи, краткое описание кадров, хода камеры и эмоций на лицах. Видео, звук и сами кадры в Claude не отправляются. Речь распознаёт телефон, а если модели для языка на нём нет — Apple.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(viaApp ? "Например:" : "Напишите, что изменить в ролике. Например:").foregroundStyle(.secondary)
@@ -173,6 +173,7 @@ struct ChatView: View {
     private var tools: some View {
         HStack(spacing: 10) {
             Button("Автомонтаж", systemImage: "wand.and.stars") {
+                if took(text) { return }
                 // Текст из поля ввода — пожелание к монтажу.
                 let wish = text.isEmpty ? "Автомонтаж" : ChatModel.wantsMontage(text) ? text : "Автомонтаж: " + text
                 draft = ""
@@ -209,6 +210,8 @@ struct ChatView: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($typing)
                 .accessibilityIdentifier("message")
+                // Ответ Claude часто вставляют сюда, а не кнопкой «Вставить»: применяем его сразу.
+                .onChange(of: draft) { _, _ in _ = took(text) }
             if chat.busy {
                 Button { chat.stop() } label: { Image(systemName: "stop.circle.fill") }.accessibilityLabel("Остановить")
             } else {
@@ -222,7 +225,17 @@ struct ChatView: View {
 
     private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// Ответ Claude, вставленный в поле ввода, — это правки, а не новая просьба.
+    private func took(_ message: String) -> Bool {
+        guard !chat.busy, !store.project.clips.isEmpty, Handoff.isCarried(message) else { return false }
+        draft = ""
+        typing = false
+        chat.paste(message, store: store, player: player)
+        return true
+    }
+
     private func send() {
+        if took(text) { return }
         let message = text
         draft = ""
         typing = false
@@ -285,9 +298,9 @@ private struct KeyForm: View {
     private var privacy: String {
         switch service {
         case .claude:
-            return "В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Для автомонтажа — ещё расшифровка речи и описание кадров. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата."
+            return "В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Для автомонтажа — ещё расшифровка речи, описание кадров и эмоций на лицах. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата."
         case .gemini:
-            return "В Google отправляются ваши сообщения и описание проекта: тексты надписей, субтитров и маркеров, названия песен. На бесплатном тарифе Google использует их для улучшения своих продуктов, и их могут читать люди: не пишите личного. Автомонтаж отправляет туда же расшифровку всей речи из ваших видео и описание кадров. Кадры не отправляются, пока вы не включите это в настройках чата."
+            return "В Google отправляются ваши сообщения и описание проекта: тексты надписей, субтитров и маркеров, названия песен. На бесплатном тарифе Google использует их для улучшения своих продуктов, и их могут читать люди: не пишите личного. Автомонтаж отправляет туда же расшифровку всей речи из ваших видео, описание кадров и эмоций на лицах. Кадры не отправляются, пока вы не включите это в настройках чата."
         }
     }
 

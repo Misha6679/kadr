@@ -1,7 +1,8 @@
 import CoreGraphics
+import CoreVideo
 
 /// Кадр в серых тонах, 0...1.
-struct GrayFrame {
+struct GrayFrame: Equatable {
     let width: Int, height: Int
     var pixels: [Float]
 
@@ -20,6 +21,52 @@ struct GrayFrame {
         }
         guard drawn else { return nil }
         pixels = bytes.map { Float($0) / 255 }
+    }
+
+    init(width: Int, height: Int, pixels: [Float]) {
+        self.width = width
+        self.height = height
+        self.pixels = pixels
+    }
+
+    /// Яркость прямо из кадра видео (420v), усреднённая по квадратам. nil, если формат другой.
+    init?(_ buffer: CVPixelBuffer, side: Int) {
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let full = (width: CVPixelBufferGetWidthOfPlane(buffer, 0), height: CVPixelBufferGetHeightOfPlane(buffer, 0))
+        let row = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let box = max(1, Int((Double(max(full.width, full.height)) / Double(side)).rounded()))
+        let columns = full.width / box, rows = full.height / box
+        guard columns >= 8, rows >= 8 else { return nil }
+        var result = [Float](repeating: 0, count: columns * rows)
+        let scale = 1 / (219 * Float(box * box))
+        for y in 0..<rows {
+            for x in 0..<columns {
+                var sum = 0
+                for line in 0..<box {
+                    let start = base + (y * box + line) * row + x * box
+                    for place in 0..<box { sum += Int(start[place]) }
+                }
+                result[y * columns + x] = max(0, Float(sum - 16 * box * box) * scale)
+            }
+        }
+        self.init(width: columns, height: rows, pixels: result)
+    }
+
+    /// Вдвое меньше по каждой стороне.
+    var halved: GrayFrame {
+        let columns = width / 2, rows = height / 2
+        var result = [Float](repeating: 0, count: columns * rows)
+        for y in 0..<rows {
+            for x in 0..<columns {
+                let i = 2 * y * width + 2 * x
+                let sum: Float = pixels[i] + pixels[i + 1] + pixels[i + width] + pixels[i + width + 1]
+                result[y * columns + x] = sum / 4
+            }
+        }
+        return GrayFrame(width: columns, height: rows, pixels: result)
     }
 
     /// Мелкие детали относительно контраста кадра. Сравнивать можно только кадры одного плана.
@@ -47,7 +94,7 @@ struct GrayFrame {
 
     var histogram: [Float] {
         var bins = [Float](repeating: 0, count: 32)
-        for value in pixels { bins[min(31, Int(value * 32))] += 1 }
+        for value in pixels { bins[max(0, min(31, Int(value * 32)))] += 1 }
         return bins.map { $0 / Float(pixels.count) }
     }
 
@@ -125,6 +172,8 @@ struct Piece: Codable, Equatable {
     var focus: Double?        // куда смотрит глаз, 0...1 по ширине
     var labels: [String] = []
     var beauty: Double?       // -1...1
+    var camera: String?       // что делает камера; nil — кусок из редких замеров, там есть только pan и shake
+    var rough: Bool?          // ровной работы камеры в плане не нашлось
 
     /// Одна оценка вместо россыпи чисел, 0...1: по ней Claude отбирает кадры без речи.
     var quality: Double {
@@ -132,7 +181,25 @@ struct Piece: Codable, Equatable {
         if blurred { value -= 0.4 }
         if let shake, shake > 0.2 { value -= 0.25 }
         if light < 0.12 { value -= 0.2 }
+        if rough == true { value -= 0.15 }
         return clamp(value, 0, 1)
+    }
+
+    /// Рабочие части плана -> куски не длиннее трёх-четырёх секунд. Наводка и опускание камеры сюда не попадают.
+    static func split(_ takes: [Take], in shot: CameraReader.Shot, number: Int, target: Double) -> [Piece] {
+        takes.flatMap { take -> [Piece] in
+            let count = max(1, Int((take.length / target).rounded()))
+            let share = take.length / Double(count)
+            return (0..<count).map { index in
+                let from = take.from + share * Double(index), to = take.from + share * Double(index + 1)
+                let steps = shot.steps.filter { $0.time >= from && $0.time < to }
+                let soft = steps.filter(\.soft).count
+                // Дрожь здесь измерена иначе, чем у редких замеров: 0,1 ширины кадра в секунду — уже заметная тряска.
+                return Piece(from: from, to: to, shot: number, blurred: soft * 2 > steps.count, light: shot.light,
+                             pan: (take.x * take.x + take.y * take.y).squareRoot(), shake: 2 * take.shake,
+                             camera: take.title, rough: take.kind == .rough)
+            }
+        }
     }
 
     /// Планы -> куски. target — желаемая длина, при длинном материале больше трёх секунд.

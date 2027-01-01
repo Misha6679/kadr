@@ -18,7 +18,7 @@ struct Footage: Codable, Equatable {
         var done = false
     }
 
-    static let version = 1
+    static let version = 2
     var version = Footage.version
     var covered: Span          // какая часть файла разобрана
     var first: Double          // начало видеодорожки, не всегда 0
@@ -30,6 +30,11 @@ struct Footage: Codable, Equatable {
     var hasSound = false
     var loud: [Span]?          // nil — разница между тихим и громким мала, о паузах судить нельзя
     var speech: [String: Heard] = [:]   // по языкам
+    // Появилось во второй версии. В разборах первой этих полей нет.
+    var takes: [Take]?         // рабочие части планов; nil — ход камеры не измерен
+    var moods: [Feeling]?      // эмоции на лице; nil — не смотрели
+    var sounds: [Feeling]?     // смех, аплодисменты, крики
+    var voice: Voice?
 
     /// Слова на этом языке. nil — ещё не распознаны.
     func words(_ language: String) -> [Captioner.Word]? {
@@ -57,8 +62,26 @@ struct Footage: Codable, Equatable {
         return middle(near.compactMap(\.focus))
     }
 
-    /// До какой секунды тянется план, в котором лежит это место.
+    /// Часть файла рядом с этим местом, где камера уже готова.
+    func take(near from: Double, _ to: Double) -> Take? {
+        func common(_ take: Take) -> Double { min(take.to, to) - max(take.from, from) }   // меньше нуля — расстояние до части
+        return takes?.max { common($0) < common($1) }
+    }
+
+    /// Камеру наводили на кадр или опускали хотя бы полсекунды.
+    var startsLate: Bool {
+        guard let takes, let first = takes.first, let last = takes.last else { return false }
+        return first.from - max(covered.from, self.first) >= 0.5 || covered.to - last.to >= 0.5
+    }
+
+    /// Эмоции на лице и в звуке, которые задевают промежуток.
+    func feelings(_ from: Double, _ to: Double) -> [Feeling] {
+        ((moods ?? []) + (sounds ?? [])).filter { $0.from < to - 0.1 && $0.to > from + 0.1 }.sorted { $0.from < $1.from }
+    }
+
+    /// До какой секунды тянется рабочая часть плана, а без замеров камеры — сам план.
     func shotEnd(at time: Double) -> Double {
+        if let takes { return takes.first { $0.from <= time && $0.to >= time }?.to ?? time }
         guard let shot = pieces.last(where: { $0.from <= time })?.shot else { return covered.to }
         return pieces.last { $0.shot == shot }?.to ?? covered.to
     }
@@ -70,7 +93,8 @@ struct Span: Codable, Equatable {
 
 /// Ритм и громкие места песни.
 struct Tune: Codable, Equatable {
-    var version = Footage.version
+    static let version = 1
+    var version = Tune.version
     var length: Double
     var rhythm: Rhythm?
     var loud: [Span] = []
@@ -143,7 +167,7 @@ struct Library {
             if let ready = ready(clip) { result.footage[clip.fileName] = ready }
         }
         for item in project.music {
-            if let ready = read(Tune.self, item.fileName), ready.version == Footage.version { result.tunes[item.fileName] = ready }
+            if let ready = read(Tune.self, item.fileName), ready.version == Tune.version { result.tunes[item.fileName] = ready }
         }
         return result
     }
@@ -245,12 +269,13 @@ enum FootageReader {
                         progress: @escaping @MainActor (String, Double) -> Void) async throws -> Report {
         let clips = project.footageClips
         let total = clips.reduce(0) { $0 + seconds($1.outPoint - $1.inPoint) }
-        // Много материала — смотрим реже, иначе разбор займёт минуты.
-        let step = max(0.5, total / 600)
         var problems: [String] = []
         var recognizer: Captioner.Recognizer?
         var refused = false, unheard = false
         var spoken = 0.0, files = 0
+        var trimmed = 0
+        var moods: [String] = []
+        var coarse = false
         for (index, clip) in clips.enumerated() {
             let name = clips.count == 1 ? "видео" : "видео \(index + 1) из \(clips.count)"
             let base = Double(index) / Double(clips.count), share = 1 / Double(clips.count)
@@ -262,12 +287,16 @@ enum FootageReader {
                     footage = ready
                 } else {
                     await progress("Смотрю \(name)", base)
-                    footage = try await look(clip.url, need, step: step, target: max(3, total / 120)) { done in
+                    footage = try await see(clip.url, need, total: total) { done in
                         await progress("Смотрю \(name)", base + share * 0.7 * done)
                     }
+                    // Речь из разбора прошлой версии ещё годится: распознавать её дольше всего.
+                    if let old = Library.read(Footage.self, clip.fileName), old.covered == footage.covered { footage.speech = old.speech }
                     Library.write(footage, clip.fileName)
                 }
                 files += 1
+                if footage.takes == nil { coarse = true }
+                if footage.startsLate { trimmed += 1 }
                 let known = footage.words(language) != nil && footage.speech[language]?.missed.isEmpty == true
                 if !footage.listened || (footage.hasSound && !known && !refused && !isFake) {
                     await progress("Слушаю \(name)", base + share * 0.7)
@@ -300,6 +329,7 @@ enum FootageReader {
                 }
                 if footage.hasSound, footage.words(language) == nil { unheard = true }
                 spoken += (footage.words(language) ?? []).reduce(0) { $0 + $1.duration }
+                for feeling in footage.feelings(footage.covered.from, footage.covered.to) where !moods.contains(feeling.name) { moods.append(feeling.name) }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -320,8 +350,11 @@ enum FootageReader {
                 problems.append("Музыка «\(item.title)» не разобрана: \(error.localizedDescription)")
             }
         }
+        if coarse { problems.append("Ход камеры измерен не везде, там начало и конец кадра проверьте сами") }
         var found = [clips.count == 1 && files == 1 ? "Видео разобрано" : "Разобрано видео: \(files) из \(clips.count)"]
         if spoken >= 1 { found.append("речи \(timeLabel(ticks(spoken)))") } else if !unheard { found.append("речи нет") }
+        if trimmed > 0 { found.append("камера готова не сразу: \(trimmed)") }
+        if !moods.isEmpty { found.append("эмоции: " + moods.prefix(4).joined(separator: ", ")) }
         if project.music.isEmpty { found.append("музыки нет, добавить можно на Edit") } else {
             found.append(bpm.map { "музыка \(Int($0.rounded())) уд/мин" } ?? "ритм музыки не найден")
         }
@@ -363,11 +396,13 @@ enum FootageReader {
         footage.listened = true
         footage.hasSound = sound.contains { abs($0) > 0.001 }
         footage.loud = Loudness.active(sound, rate: rate)?.map { Span(from: part.from + $0.lowerBound, to: part.from + $0.upperBound) }
+        footage.voice = footage.hasSound ? Voice(sound, rate: rate, start: part.from) : nil
+        footage.sounds = footage.hasSound ? Reactions.find(sound, rate: rate, start: part.from) : []
         return sound
     }
 
     static func listen(_ item: MusicItem) async throws -> Tune {
-        if let ready = Library.read(Tune.self, item.fileName), ready.version == Footage.version { return ready }
+        if let ready = Library.read(Tune.self, item.fileName), ready.version == Tune.version { return ready }
         let length = seconds(item.sourceDuration), rate = 22050.0
         let sound = try await SoundFile.read(item.url, from: 0, to: length, rate: rate, channels: 1)[0]
         try Task.checkCancellation()
@@ -377,6 +412,36 @@ enum FootageReader {
     }
 
     // MARK: - Картинка
+
+    /// Ход камеры меряем по всему видео подряд. Если материала больше 15 минут или файл так не читается, смотрим отдельные кадры.
+    private static func see(_ url: URL, _ part: Span, total: Double, progress: (Double) async -> Void) async throws -> Footage {
+        let target = max(3, total / 120)
+        if total <= 900 {
+            do {
+                return try await watch(url, part, every: max(1.0 / 3, total / 900), target: target, progress: progress)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {}
+        }
+        return try await look(url, part, step: max(0.5, total / 600), target: target, progress: progress)
+    }
+
+    /// Весь файл подряд: рабочие части планов, эмоции и лица.
+    static func watch(_ url: URL, _ part: Span, every: Double, target: Double, progress: (Double) async -> Void) async throws -> Footage {
+        let report = try await CameraReader.read(url, part, every: every, look: Eye.works ? Eye.faces : nil) { await progress(0.8 * $0) }
+        var result = Footage(covered: part, first: report.first, width: report.width, height: report.height, step: every)
+        result.gaze = report.seen.compactMap { Eye.gaze($0.faces, at: $0.time) }
+        result.moods = Feeling.join(report.seen.compactMap { seen in seen.scores.map { Feeling.Look(time: seen.time, scores: $0) } }, step: every)
+        var takes: [Take] = []
+        for (number, shot) in report.shots.enumerated() {
+            let usable = Phases.takes(shot.steps, from: shot.from, to: shot.to)
+            takes += usable
+            result.pieces += Piece.split(usable, in: shot, number: number, target: target)
+        }
+        result.takes = takes
+        try await describe(&result, url) { await progress(0.8 + 0.2 * $0) }
+        return result
+    }
 
     /// Пары кадров через 1/15 секунды: по одиночным не видно ни движения, ни дрожания.
     static func look(_ url: URL, _ part: Span, step: Double, target: Double, progress: (Double) async -> Void) async throws -> Footage {
@@ -424,8 +489,15 @@ enum FootageReader {
         // Приложение свернули или файл повреждён: такой разбор запоминать нельзя.
         guard failed * 5 <= times.count, !looks.isEmpty else { throw EditorError.footage("кадры не читаются") }
         result.pieces = Piece.split(looks, from: begin, length: end, target: target)
+        try await describe(&result, url) { await progress(0.8 + 0.2 * $0) }
+        return result
+    }
 
-        // Содержание внутри куска почти не меняется: хватает среднего кадра.
+    /// Что в кадре. Внутри куска содержание почти не меняется: хватает среднего кадра.
+    private static func describe(_ result: inout Footage, _ url: URL, progress: (Double) async -> Void) async throws {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 640, height: 640)
         generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 5)
         generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 5)
         var blind = 0
@@ -442,19 +514,17 @@ enum FootageReader {
             } else {
                 blind += 1
             }
-            await progress(0.8 + 0.2 * Double(index + 1) / Double(result.pieces.count))
+            await progress(Double(index + 1) / Double(result.pieces.count))
         }
-
         guard blind * 2 <= result.pieces.count else { throw EditorError.footage("кадры не читаются") }
         try Task.checkCancellation()
-        return result
     }
 }
 
 /// Запросы Vision. Любая ошибка оставляет поля пустыми: автомонтаж обойдётся без подсказки.
 enum Eye {
     /// В симуляторе Vision падает или выдаёт случайные метки.
-    private static var works: Bool {
+    static var works: Bool {
         #if targetEnvironment(simulator)
         return false
         #else
@@ -463,10 +533,19 @@ enum Eye {
     }
 
     static func gaze(_ image: CGImage, at time: Double) -> Footage.Gaze? {
-        guard works else { return nil }
+        works ? gaze(boxes(image), at: time) : nil
+    }
+
+    /// Лица и эмоция самого крупного из них.
+    static func faces(_ image: CGImage) -> (faces: [CGRect], scores: [Double]?) {
+        let found = boxes(image)
+        return (found, found.max { $0.height < $1.height }.flatMap { Face.scores(image, $0) })
+    }
+
+    private static func boxes(_ image: CGImage) -> [CGRect] {
         let request = VNDetectFaceRectanglesRequest()
         try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        return gaze(request.results?.map(\.boundingBox) ?? [], at: time)
+        return request.results?.map(\.boundingBox) ?? []
     }
 
     /// Рядом стоящих людей держим в кадре вместе, иначе следим за самым крупным лицом.
@@ -535,6 +614,8 @@ extension Library {
             head.append(footage.words(language) == nil ? "речь не распознана" : words.isEmpty ? "речи нет" : "есть речь")
         }
         if clip.volume == 0 { head.append("звук выключен автором") }
+        let ready = (footage.takes ?? []).filter { take in kept.contains { take.from < $0.to - 0.3 && take.to > $0.from + 0.3 } }
+        if !ready.isEmpty { head.append("камера готова " + ready.map { Self.range($0.from, $0.to) }.joined(separator: " и ")) }
         if let missed = footage.speech[language]?.missed, !missed.isEmpty {
             head.append("не распознано " + missed.map { Self.range($0.from, $0.to) }.joined(separator: ", "))
         }
@@ -550,11 +631,19 @@ extension Library {
             }
         }
         let best = inside.sorted { $0.quality > $1.quality }.prefix(words.isEmpty ? limit : 4).sorted { $0.from < $1.from }
-        for piece in best { lines.append("  кадр " + Self.describe(piece, piece.from, piece.to)) }
+        for piece in best { lines.append("  кадр " + Self.describe(piece, footage.feelings(piece.from, piece.to))) }
         for marker in clip.markers where !marker.text.isEmpty { lines.append("  метка автора \(Self.time(seconds(marker.time))): \(marker.text)") }
-        for phrase in Self.phrases(words) {
-            let place = Self.range(phrase[0].start, phrase[phrase.count - 1].end)
-            lines.append("  " + place + " " + phrase.map(\.text).joined(separator: " "))
+        let phrases = Self.phrases(words)
+        let levels = phrases.compactMap { footage.voice?.level($0[0].start, $0[$0.count - 1].end) }.sorted()
+        for phrase in phrases {
+            let from = phrase[0].start, to = phrase[phrase.count - 1].end
+            var signs = Self.signs(footage.feelings(from, to))
+            if levels.count >= 3, let level = footage.voice?.level(from, to) {
+                let usual = levels[levels.count / 2]
+                if level >= usual + 4 { signs.append("громче обычного") } else if level <= usual - 6 { signs.append("тихо") }
+            }
+            let note = signs.isEmpty ? "" : " [" + signs.joined(separator: ", ") + "]"
+            lines.append("  " + Self.range(from, to) + note + " " + phrase.map(\.text).joined(separator: " "))
         }
         let extra = words.filter { Self.fillers.contains($0.text.lowercased().trimmingCharacters(in: .punctuationCharacters)) }
         if !extra.isEmpty {
@@ -564,16 +653,22 @@ extension Library {
         return lines
     }
 
-    private static func describe(_ piece: Piece, _ from: Double, _ to: Double) -> String {
-        var parts: [String] = []
+    /// Эмоции словами: чем сильнее, тем раньше. Пик нужен, чтобы не резать на нём.
+    private static func signs(_ feelings: [Feeling]) -> [String] {
+        feelings.sorted { $0.strength > $1.strength }.prefix(3).map { "\($0.name), пик \(time($0.peak))" }
+    }
+
+    private static func describe(_ piece: Piece, _ feelings: [Feeling]) -> String {
+        var parts = [piece.camera].compactMap { $0 }
         if piece.faces > 1 { parts.append("лиц \(piece.faces)") } else if piece.faceHeight > 0 {
             parts.append(piece.faceHeight > 0.3 ? "лицо крупно" : piece.faceHeight > 0.12 ? "человек по пояс" : "человек вдали")
         }
-        if let shake = piece.shake { parts.append(shake > 0.2 ? "камера трясётся" : piece.pan > 0.1 ? "камера движется" : "камера спокойная") }
+        parts += signs(feelings)
+        if piece.camera == nil, let shake = piece.shake { parts.append(shake > 0.2 ? "камера трясётся" : piece.pan > 0.1 ? "камера движется" : "камера спокойная") }
         if piece.blurred { parts.append("размыто") }
         parts.append(String(format: "качество %.1f", piece.quality))
         parts += piece.labels
-        return "\(range(from, to)): " + parts.joined(separator: ", ")
+        return "\(range(piece.from, piece.to)): " + parts.joined(separator: ", ")
     }
 
     /// Фразы: новая после паузы или конца предложения.

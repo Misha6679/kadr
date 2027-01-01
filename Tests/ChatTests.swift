@@ -165,9 +165,43 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(try Handoff.read("{\"commands\":[{\"name\":\"a\",\"input\":{}}]}").note, "", "скопировали только блок кода")
         XCTAssertThrowsError(try Handoff.read("Какой клип {первый} или второй?")) { XCTAssertFalse($0 is Handoff.Rejection) }
         let one = "{\"commands\": [{\"name\": \"a\", \"input\": {}}]}"
-        for bad in [String(reply("[{\"name\": \"a\", \"input\": {}}]").dropLast(6)), one + "\n" + one, reply("[]"), reply("[{\"name\": \"a\"}]")] {
+        let two = one.replacingOccurrences(of: "\"a\"", with: "\"b\"")
+        for bad in [String(reply("[{\"name\": \"a\", \"input\": {}}]").dropLast(6)), one + "\n" + two, reply("[]"), reply("[{\"input\": {}}]")] {
             XCTAssertThrowsError(try Handoff.read(bad), bad) { XCTAssertTrue($0 is Handoff.Rejection, bad) }
         }
+        XCTAssertEqual(try Handoff.read(one + "\n" + one).commands.count, 1, "скопировали дважды")
+    }
+
+    /// Что портит копирование, Kadr исправляет сам, а не отправляет обратно в Claude.
+    func testDamagedAnswers() throws {
+        let montage = "{\"name\": \"build_montage\", \"input\": {\"segments\": [{\"source\": \"f1\", \"from\": 0, \"to\": 2}]}}"
+        let captions = "{\"name\": \"add_captions\", \"input\": {\"language\": \"ru-RU\"}}"
+        let whole = "{\"commands\": [\(montage), \(captions)]}"
+        func names(_ text: String) -> [String] { (try? Handoff.read(text).commands.map(\.name)) ?? [] }
+        let both = ["build_montage", "add_captions"]
+        XCTAssertEqual(names(whole), both)
+        let curly = whole.replacingOccurrences(of: "\"", with: "\u{201C}")
+        XCTAssertEqual(names("Готово!\n" + curly), both, "фигурные кавычки")
+        XCTAssertEqual(names(whole.replacingOccurrences(of: " ", with: "\u{00A0}")), both, "неразрывные пробелы")
+        XCTAssertEqual(names(whole.replacingOccurrences(of: "}]}", with: "},\n]}")), both, "лишняя запятая")
+        XCTAssertEqual(names("[\(montage),\n\(captions)]"), both, "список без commands")
+        XCTAssertEqual(names(montage), ["build_montage"], "одна команда")
+        XCTAssertEqual(names("{\"segments\": [{\"source\": \"f1\", \"from\": 0, \"to\": 2}]}"), ["build_montage"])
+        XCTAssertEqual(names("```json\n{\"commands\": [\(montage)]}\n```\nСубтитры:\n```json\n{\"commands\": [\(captions)]}\n```"), both, "два блока подряд")
+        XCTAssertEqual(names("{\"commands\": [\(captions)]}\nТеперь короче:\n" + whole), both, "вместе с прошлым вариантом")
+        XCTAssertEqual(names(String(whole.dropLast(12))), ["build_montage"], "оборван хвост, а монтаж целый")
+        XCTAssertEqual(names(String(whole.prefix(60))), [], "оборван сам монтаж")
+        let flat = try Handoff.read("{\"commands\": [{\"name\": \"add_captions\", \"language\": \"ru-RU\"}]}")
+        XCTAssertEqual(flat.commands[0].input["language"] as? String, "ru-RU")
+        let broken = "{\"commands\": [{\"name\": \"add_text\", \"input\": {\"text\": \"Две\nстроки\", \"start\": 0, \"duration\": 2}}]}"
+        XCTAssertEqual(try Handoff.read(broken).commands[0].input["text"] as? String, "Две\nстроки")
+        // Половина обычных правок опасна: разрез без удаления.
+        let edits = "{\"commands\": [{\"name\": \"split_clip\", \"input\": {\"id\": \"c1\", \"time\": 1}}, {\"name\": \"delete_it"
+        XCTAssertThrowsError(try Handoff.read(edits)) { XCTAssertTrue($0 is Handoff.Rejection) }
+
+        // Ответ, вставленный в поле для просьбы, — не просьба.
+        for text in [whole, curly, montage, "Готово.\n" + whole, Handoff.prompt("Убери паузу", project: "{}")] { XCTAssertTrue(Handoff.isCarried(text), text) }
+        for text in ["Автомонтаж, 20 секунд", "Убери {паузу}", "Добавь надпись \"name\"", ""] { XCTAssertFalse(Handoff.isCarried(text), text) }
     }
 
     /// Правки применяются все сразу и отменяются одним нажатием; из-за одной неверной не применяется ни одна.
@@ -206,6 +240,31 @@ final class ChatTests: XCTestCase {
         try await paste(reply("[{\"name\": \"set_color\", \"input\": {\"id\": \"\(id.clips[0])\", \"saturation\": 1}}]"))
         XCTAssertEqual([chat.entries.last?.text, chat.correction], ["Менять нечего: в проекте уже всё так.", nil])
         XCTAssertEqual(store.project, before)
+    }
+
+    /// Автомонтаж не отменяется из-за одной неудачной мелочи рядом с ним.
+    func testMontageSurvivesSmallErrors() async throws {
+        let store = ProjectStore(), player = PlayerModel(), chat = ChatModel()
+        let original = store.project
+        defer { store.edit { $0 = original } }
+        var project = sample()
+        project.overlays = []
+        store.edit { $0 = project }
+        let old = ids(sample()), before = store.project
+        let source = EditorCommands.tag(file: "a")
+        chat.paste(reply("""
+        [{"name": "build_montage", "input": {"segments": [{"source": "\(source)", "from": 1, "to": 3}]}},
+         {"name": "set_color", "input": {"id": "\(old.clips[0])", "exposure": 0.2}},
+         {"name": "update_music", "input": {"id": "m\(EditorCommands.tag(project.music[0].id))", "volume": 0.3}}]
+        """), store: store, player: player)
+        for _ in 0..<3000 where chat.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(store.project.clips.map(\.inPoint), [600], "\(chat.entries)")
+        XCTAssertEqual(store.project.music[0].volume, 0.3)
+        XCTAssertNil(chat.correction, "обратно в Claude не просим")
+        XCTAssertTrue(chat.entries.contains { $0.kind == .problem && $0.text.hasPrefix("Не применилось, цвет") }, "\(chat.entries)")
+        store.undo()
+        XCTAssertEqual(store.project, before)
+        if let copy = store.projects.first(where: { $0.name.contains("до автомонтажа") }) { store.deleteProject(copy.id) }
     }
 
     // MARK: - Ключ и сеть

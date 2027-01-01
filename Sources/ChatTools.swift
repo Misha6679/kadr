@@ -73,12 +73,15 @@ enum ChatTools {
 
     /// Правила, которые идут вместе с разбором видео.
     static let montage = """
-    Разбор исходников — в теге footage: файл, что на нём видно, что и когда сказано. Качество 0–1 посчитал телефон, картинку ты не видишь. \
+    Разбор исходников — в теге footage: файл, где камера готова, что она делает, что видно, какие эмоции на лице и в звуке, что и когда сказано. \
+    Всё это измерил телефон, картинку ты не видишь. Качество 0–1, у эмоций указана секунда пика; они приблизительны. \
     Если просят смонтировать ролик или пересобрать его короче, динамичнее, иначе, — собери его командой build_montage по этим правилам. Если просят о другом, правила не нужны.
 
     Правила автомонтажа
     Длина: как просит пользователь. Иначе речь 25–45 с, кадры без речи 15–20 с, всегда до 60. Сложи длины кусков и сверь сумму.
-    Начало решает всё. Речь: первой ставь самую сильную фразу (вывод, вопрос, цифру, спор), даже из середины; приветствие и раскачку выкинь. Кадры: лучший по качеству или с сильным движением.
+    Начало решает всё. Речь: первой ставь самую сильную фразу (вывод, вопрос, цифру, спор), даже из середины; приветствие и раскачку выкинь. Кадры: сильная эмоция, ход камеры или лучший по качеству.
+    Камера. «Камера готова» — рабочая часть: до неё оператор наводится на кадр, после неё опускает телефон. Бери куски только из неё. Кусок с ходом камеры начинай, когда ход уже идёт, и бери длиннее, чтобы движение успело прочитаться. Рядом ставь ходы в одну сторону или наезд, встречные («вправо» и «влево») не сталкивай.
+    Эмоции. Радость, смех, удивление важнее красивой картинки: ставь их в начало, на середину и в конец. Пик не режь: начни за 0,5–1 с до него и оставь 0,5 с после. Фраза с эмоцией или «громче обычного» — первая на место зацепки, но смысл важнее метки.
     Речь. Построй смысл: зацепка, мысль, доводы, вывод. Из повторов фразы оставь один дубль, обычно последний полный. Выкинь оговорки, брошенные фразы, просьбы подождать, отступления. Границы бери из списка фраз. Лишние слова вырезай, если фраза без них цела. Паузы Kadr вырежет сам, ради них кусок не дроби. Смысл сказанного не меняй. Между фразами прямые склейки. Подходящий кадр из другого файла клади через cover, не на первый кусок.
     Кадры. Кусок 0,8–2,5 с, в начале короче, лучший до 3 с. Не ставь подряд похожие, чередуй движение и покой. Не пересекай границу плана. Не всё обязано войти: дрожащее, тёмное, повторы пропусти. Переходов не больше двух.
     Звук: музыка под речь 0.15–0.2, без речи 0.7–0.9. Тихое вступление песни пропусти.
@@ -112,7 +115,7 @@ enum ChatTools {
              nodeFields, required: ["id"]),
         tool("set_color", "Sets color correction in one node of a clip or overlay. Send only the fields to change; a wheel or the curve is replaced as a whole.",
              colorFields, required: ["id"]),
-        tool("build_montage", "Builds the whole video anew from pieces of the source files: replaces the main track and removes all overlays, texts and subtitles, so give back in text the captions worth keeping. The app itself moves cuts to word edges and music beats, removes pauses inside speech, keeps faces in frame and mutes clips without speech when there is music. New clips keep the color of their source. Use it for automatic editing and to rebuild an automatic edit.",
+        tool("build_montage", "Builds the whole video anew from pieces of the source files: replaces the main track and removes all overlays, texts and subtitles, so give back in text the captions worth keeping. The app itself moves pieces without speech into the part where the camera is ready, moves cuts to word edges and music beats, removes pauses inside speech, keeps faces in frame and mutes clips without speech when there is music. New clips keep the color of their source. Use it for automatic editing and to rebuild an automatic edit.",
              ["segments": list("Pieces in the order of the video", of: object(segment, required: ["source", "from", "to"]))], required: ["segments"])
     ]
 
