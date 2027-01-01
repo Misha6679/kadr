@@ -131,7 +131,9 @@ enum Montage {
             result.clips[index].markers = clip.markers.filter { $0.time >= clip.inPoint && $0.time < clip.outPoint }
             // Под музыкой шум ветра и обрывки голосов только мешают. Но глушим, лишь когда она здесь и правда звучит.
             let covered = result.music.contains { $0.volume > 0 && $0.start <= start + 60 && $0.end >= end - 60 }
-            if covered, library.footage[clip.fileName]?.isSilent(seconds(clip.inPoint), seconds(clip.outPoint), library.language) == true {
+            // Смех и аплодисменты под музыкой оставляем: ради них этот кадр и взяли.
+            if covered, let footage = library.footage[clip.fileName], footage.isSilent(seconds(clip.inPoint), seconds(clip.outPoint), library.language),
+               !footage.reacts(seconds(clip.inPoint), seconds(clip.outPoint)) {
                 result.clips[index].volume = 0
             }
             // Склейка внутри одного плана дёргает картинку: небольшой наезд превращает рывок в смену крупности.

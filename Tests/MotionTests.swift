@@ -280,6 +280,16 @@ final class MotionTests: XCTestCase {
         XCTAssertLessThanOrEqual(built.clips[0].outPoint, 3600, "дальше шестой секунды камеру опускают")
     }
 
+    /// Под музыкой шум глушится, а смех остаётся слышен.
+    func testLaughterStaysAudible() throws {
+        var (project, library) = sample()
+        project.music = [MusicItem(fileName: "song", title: "Песня", sourceDuration: 36000, start: 0, outPoint: 36000)]
+        let segments = [Montage.Segment(file: "walk", from: 2, to: 4), Montage.Segment(file: "talk", from: 7.1, to: 8)]
+        XCTAssertEqual(try Montage.build(segments, in: project, library).project.clips.map(\.volume), [0, 1])
+        library.footage["talk"]?.sounds = []
+        XCTAssertEqual(try Montage.build(segments, in: project, library).project.clips.map(\.volume), [0, 0])
+    }
+
     func testDescription() throws {
         var (project, library) = sample()
         library.footage["talk"]?.voice = Voice((0..<16000 * 12).map { index -> Float in

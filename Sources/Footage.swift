@@ -73,6 +73,11 @@ struct Footage: Codable, Equatable {
         ((moods ?? []) + (sounds ?? [])).filter { $0.from < to - 0.1 && $0.to > from + 0.1 }.sorted { $0.from < $1.from }
     }
 
+    /// Слышен ли здесь смех, аплодисменты или крик.
+    func reacts(_ from: Double, _ to: Double) -> Bool {
+        (sounds ?? []).contains { $0.strength >= 0.7 && $0.from < to - 0.3 && $0.to > from + 0.3 }
+    }
+
     /// До какой секунды тянется рабочая часть плана, а без замеров камеры — сам план.
     func shotEnd(at time: Double) -> Double {
         if let takes { return takes.first { $0.from <= time && $0.to >= time }?.to ?? time }

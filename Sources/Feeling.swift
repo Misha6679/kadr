@@ -24,7 +24,8 @@ struct Feeling: Codable, Equatable {
             var group: [Look] = []
             func close() {
                 defer { group = [] }
-                guard group.count >= 2, let top = group.max(by: { $0.scores[kind] < $1.scores[kind] }), top.scores[kind] >= 0.7 else { return }
+                let steady = group.filter { look in group.contains { $0.time != look.time && abs($0.time - look.time) <= 1.5 * step } }
+                guard let top = steady.max(by: { $0.scores[kind] < $1.scores[kind] }), top.scores[kind] >= 0.7 else { return }
                 result.append(Feeling(from: max(0, group[0].time - step / 2), to: group[group.count - 1].time + step / 2,
                                       peak: top.time, name: name, strength: top.scores[kind]))
             }

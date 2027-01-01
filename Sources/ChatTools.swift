@@ -115,7 +115,7 @@ enum ChatTools {
              nodeFields, required: ["id"]),
         tool("set_color", "Sets color correction in one node of a clip or overlay. Send only the fields to change; a wheel or the curve is replaced as a whole.",
              colorFields, required: ["id"]),
-        tool("build_montage", "Builds the whole video anew from pieces of the source files: replaces the main track and removes all overlays, texts and subtitles, so give back in text the captions worth keeping. The app itself moves pieces without speech into the part where the camera is ready, moves cuts to word edges and music beats, removes pauses inside speech, keeps faces in frame and mutes clips without speech when there is music. New clips keep the color of their source. Use it for automatic editing and to rebuild an automatic edit.",
+        tool("build_montage", "Builds the whole video anew from pieces of the source files: replaces the main track and removes all overlays, texts and subtitles, so give back in text the captions worth keeping. The app itself moves pieces without speech into the part where the camera is ready, moves cuts to word edges and music beats, removes pauses inside speech, keeps faces in frame and, when there is music, mutes clips without speech, laughter or applause. New clips keep the color of their source. Use it for automatic editing and to rebuild an automatic edit.",
              ["segments": list("Pieces in the order of the video", of: object(segment, required: ["source", "from", "to"]))], required: ["segments"])
     ]
 

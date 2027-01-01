@@ -87,13 +87,23 @@ final class TalkUITests: XCTestCase {
         sleep(2)
         shot("28c-app-answer")
 
+        // Ответ вставили не кнопкой, а в поле для просьбы: правки применяются, Claude заново не открывается.
+        UIPasteboard.general.string = "Ещё одна надпись.\n```json\n{\"commands\": [{\"name\": \"add_text\", \"input\": {\"text\": \"Жара\", \"start\": 1, \"duration\": 1}}]}\n```"
+        let menu = app.menuItems["Paste"].firstMatch
+        retry("меню вставки в поле", { message.tap(); message.press(forDuration: 1.2) }) { menu.waitForExistence(timeout: 4) }
+        menu.tap()
+        eventually("ответ из поля применён") { app.descendants(matching: .any).matching(identifier: "answer").count == 2 }
+        XCTAssertEqual(actions.count, 3, "запрос заново не копируется")
+        XCTAssertEqual(app.state, .runningForeground)
+        shot("28c-field-answer")
+
         // Автомонтаж: сначала разбор видео, потом запрос ждёт нажатия.
         app.buttons["Автомонтаж"].firstMatch.tap()
         let deliver = app.buttons["deliver"]
         XCTAssertTrue(deliver.waitForExistence(timeout: 240), "разбор закончился")
         shot("28d-montage-ready")
         deliver.tap()
-        eventually("итог разбора и скопированный запрос") { actions.count == 4 }
+        eventually("итог разбора и скопированный запрос") { actions.count == 5 }
         shot("28e-montage-sent")
     }
 }
