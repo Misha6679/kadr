@@ -82,14 +82,18 @@ enum Montage {
         var groups: [(segment: Segment, clips: Range<Int>)] = []
         var used: [String: [Range<Int64>]] = [:]
         var settled = 0
-        for segment in segments {
+        for (number, segment) in segments.enumerated() {
             guard let sample = samples[segment.file], let guarded = words[segment.file] else { continue }
             let first = Int64(((library.footage[segment.file]?.first ?? 0) * Double(ticksPerSecond)).rounded(.up))
             var from = ticks(min(segment.from, segment.to)), to = ticks(max(segment.from, segment.to))
             var room: Range<Int64>?
             // Речь важнее камеры: кусок со словами остаётся на месте.
             if to > from, !speaks(from..<to, segment.file, library) {
-                let (range, place) = settle(from..<to, library.footage[segment.file], kept[segment.file] ?? [], used[segment.file] ?? [], sample.markers)
+                // Чужие места: уже занятые и те, что Claude просит дальше.
+                let later = segments[(number + 1)...].filter { $0.file == segment.file && $0.from != $0.to }
+                    .map { ticks(min($0.from, $0.to))..<max(ticks(min($0.from, $0.to)), ticks(max($0.from, $0.to))) }
+                let (range, place) = settle(from..<to, library.footage[segment.file], kept[segment.file] ?? [], (used[segment.file] ?? []) + later,
+                                            sample.markers, speed: segment.speed) { speaks($0, segment.file, library) }
                 if abs(range.lowerBound - from) > 60 || abs(range.upperBound - to) > 60 { settled += 1 }
                 (from, to, room) = (range.lowerBound, range.upperBound, place)
             }
@@ -155,7 +159,7 @@ enum Montage {
                 let parts = kept[cover.file] ?? []
                 guard let part = parts.first(where: { $0.contains(wanted) }) ?? parts.max(by: { $0.count < $1.count }) else { continue }
                 var clip = fresh(sample)
-                let ready = settle(wanted..<wanted + need, library.footage[cover.file], [part], [], sample.markers).range
+                let ready = settle(wanted..<wanted + need, library.footage[cover.file], [part], [], sample.markers) { _ in false }.range
                 clip.inPoint = clamp(ready.lowerBound, part.lowerBound, max(part.lowerBound, part.upperBound - need))
                 clip.outPoint = min(part.upperBound, clip.inPoint + need)
                 guard clip.outPoint - clip.inPoint >= ticksPerSecond / 2 else {
@@ -200,43 +204,53 @@ enum Montage {
     // MARK: - Границы
 
     /// Переносит кусок без речи туда, где камера уже готова и ещё не опускается. Длина по возможности та же.
-    /// room — рабочая часть, за которую этот кусок выходить не должен; nil — ход камеры не измерен.
-    static func settle(_ wanted: Range<Int64>, _ footage: Footage?, _ kept: [Range<Int64>], _ used: [Range<Int64>],
-                       _ markers: [Marker]) -> (range: Range<Int64>, room: Range<Int64>?) {
+    /// taken — места этого файла в других кусках: показывать одно и то же дважды нельзя. speaks — есть ли в промежутке слова.
+    /// room — рабочая часть, за которую этот кусок выходить не должен; nil — переносить некуда или незачем.
+    static func settle(_ wanted: Range<Int64>, _ footage: Footage?, _ kept: [Range<Int64>], _ taken: [Range<Int64>], _ markers: [Marker],
+                       speed: Double = 1, speaks: (Range<Int64>) -> Bool) -> (range: Range<Int64>, room: Range<Int64>?) {
+        // Обрывок рабочей части короче 0,8 с хуже куска, который просили.
+        let least = min(Int64(wanted.count), Int64(0.8 * Double(ticksPerSecond) * speed))
         var rooms: [Range<Int64>] = []
         for take in footage?.takes ?? [] {
             for part in kept {
                 let low = max(part.lowerBound, Int64((take.from * Double(ticksPerSecond)).rounded(.up))), high = min(part.upperBound, ticks(take.to))
-                if high - low >= shortest { rooms.append(low..<high) }
+                if high - low >= max(shortest, least) { rooms.append(low..<high) }
             }
         }
-        // Меньше нуля — расстояние до рабочей части.
-        func common(_ room: Range<Int64>) -> Int64 { min(room.upperBound, wanted.upperBound) - max(room.lowerBound, wanted.lowerBound) }
-        guard let room = rooms.max(by: { common($0) < common($1) }) else { return (wanted, nil) }
+        // Меньше нуля — расстояние между промежутками.
+        func common(_ a: Range<Int64>, _ b: Range<Int64>) -> Int64 { min(a.upperBound, b.upperBound) - max(a.lowerBound, b.lowerBound) }
+        guard let room = rooms.max(by: { common($0, wanted) < common($1, wanted) }) else { return (wanted, nil) }
         // Автор сам отметил место вне рабочей части: значит, оно ему нужно.
         if markers.contains(where: { wanted.contains($0.time) && !room.contains($0.time) }) { return (wanted, nil) }
 
-        let length = min(wanted.count, room.count)
-        func fitted(_ start: Int64) -> Range<Int64> {
-            let from = clamp(start, room.lowerBound, room.upperBound - Int64(length))
-            return from..<from + Int64(length)
+        var range = wanted
+        if !(room.lowerBound <= wanted.lowerBound && wanted.upperBound <= room.upperBound) {
+            let length = Int64(min(wanted.count, room.count))
+            func fitted(_ start: Int64) -> Range<Int64> {
+                let from = clamp(start, room.lowerBound, room.upperBound - length)
+                return from..<from + length
+            }
+            let allowed = max(60, taken.map { common($0, wanted) }.max() ?? 0)   // столько повтора просил сам Claude
+            func free(_ range: Range<Int64>) -> Bool { !speaks(range) && !taken.contains { common($0, range) > allowed } }
+            let places = [fitted(wanted.lowerBound)] + taken.flatMap { [fitted($0.upperBound), fitted($0.lowerBound - length)] }
+            let inside = max(room.lowerBound, wanted.lowerBound)..<max(room.lowerBound, wanted.lowerBound, min(room.upperBound, wanted.upperBound))
+            if let place = places.filter(free).min(by: { abs($0.lowerBound - wanted.lowerBound) < abs($1.lowerBound - wanted.lowerBound) }) {
+                range = place
+            } else if Int64(inside.count) >= least / 2, Int64(inside.count) >= shortest {
+                range = inside            // свободного места нет: оставляем ту часть куска, где камера готова
+            } else {
+                return (wanted, nil)
+            }
         }
-        func repeats(_ range: Range<Int64>) -> Bool {
-            used.contains { Int(min($0.upperBound, range.upperBound) - max($0.lowerBound, range.lowerBound)) * 2 > range.count }
+        // Улыбку или смех не обрываем на самом сильном месте, но и соседний кусок не повторяем.
+        let peaks = (footage?.feelings(seconds(range.lowerBound), seconds(range.upperBound)) ?? []).map { ticks($0.peak) }
+        if let peak = peaks.first(where: { $0 > range.upperBound - 150 && $0 <= range.upperBound }) {
+            let next = taken.map(\.lowerBound).filter { $0 >= range.upperBound }.min() ?? .max
+            range = range.lowerBound..<max(range.upperBound, min(room.upperBound, next, peak + 240))
         }
-        var range = fitted(wanted.lowerBound)
-        // После переноса кусок мог лечь на уже показанное место: ищем рядом свободное.
-        if repeats(range), !repeats(wanted) {
-            let free = used.flatMap { [fitted($0.upperBound), fitted($0.lowerBound - Int64(length))] }.filter { !repeats($0) }
-            range = free.min { abs($0.lowerBound - wanted.lowerBound) < abs($1.lowerBound - wanted.lowerBound) } ?? range
-        }
-        // Улыбку или смех не обрываем на самом сильном месте.
-        let near = (footage?.feelings(seconds(range.lowerBound) - 0.6, seconds(range.upperBound) + 0.6) ?? []).map { ticks($0.peak) }
-        if let peak = near.first(where: { $0 > range.upperBound - 150 && $0 < range.upperBound + 360 }) {
-            range = range.lowerBound..<max(range.upperBound, min(room.upperBound, peak + 240))
-        }
-        if let peak = near.first(where: { $0 > range.lowerBound - 360 && $0 < range.lowerBound + 60 }) {
-            range = min(range.lowerBound, max(room.lowerBound, peak - 180))..<range.upperBound
+        if let peak = peaks.first(where: { $0 >= range.lowerBound && $0 < range.lowerBound + 60 }) {
+            let last = taken.map(\.upperBound).filter { $0 <= range.lowerBound }.max() ?? 0
+            range = min(range.lowerBound, max(room.lowerBound, last, peak - 180))..<range.upperBound
         }
         return (range, room)
     }

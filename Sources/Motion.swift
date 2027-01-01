@@ -278,15 +278,15 @@ enum Phases {
     /// steps — замеры одного плана по порядку, from и to — его границы.
     static func takes(_ steps: [CameraStep], from start: Double, to end: Double) -> [Take] {
         let edge = min(0.3, (end - start) / 10)
-        let whole = [Take(from: start + edge, to: end - edge, kind: .rough)]
-        guard steps.count >= 8 else { return whole }
+        func whole(_ kind: Take.Kind) -> [Take] { [Take(from: start + edge, to: end - edge, kind: kind)] }
+        guard steps.count >= 8 else { return whole(steps.allSatisfy { !$0.lost && size($0.parts) < 0.1 } ? .still : .rough) }
         let count = steps.count
         let gaps = zip(steps, steps.dropFirst()).map { $1.time - $0.time }.sorted()
         let pace = max(0.01, gaps[gaps.count / 2])
         let (flow, tremor, lost) = smooth(steps, reach: max(1, Int((0.2 / pace).rounded())))
 
         let known = steps.indices.filter { !lost[$0] }
-        guard !known.isEmpty else { return whole }
+        guard !known.isEmpty else { return whole(.rough) }
         let shakes = tremor.map(size)
         let usual = middle(known.map { shakes[$0] })
         // Движение — это то, что заметно больше дрожи рук. У каждой составляющей дрожь своя: наезд слабый, но ровный.
@@ -329,7 +329,7 @@ enum Phases {
                         x: move.mean[0], y: move.mean[1], zoom: move.mean[2], roll: move.mean[3], shake: shake)
         }
         // Короткий покой рядом с движением — ожидание, а не кадр.
-        let least = moves.isEmpty ? 0.8 : max(2, moves.map(length).max() ?? 0)
+        let least = moves.isEmpty ? 0.8 : clamp(moves.map(length).max() ?? 0, 2, 3)
         for span in still where span.to - span.from >= least {
             let inside = steps.indices.filter { steps[$0].time >= span.from && steps[$0].time <= span.to }
             var take = Take(from: span.from, to: span.to, kind: .still, shake: inside.isEmpty ? 0 : middle(inside.map { shakes[$0] }))
@@ -340,12 +340,29 @@ enum Phases {
             }
             result.append(take)
         }
+        // Ходьба и съёмка с рук без ровной проводки: сами по себе они годятся, и ожидание перед ними их не заменит.
+        for run in runs(wild.map { !$0 }) where run.value {
+            var from = run.from
+            while from < run.to {
+                func busy(_ index: Int) -> Bool {
+                    let time = steps[index].time
+                    return still.contains { time > $0.from - 0.3 && time < $0.to + 0.3 } || result.contains { time > $0.from - 0.3 && time < $0.to + 0.3 }
+                }
+                guard !busy(from) else { from += 1; continue }
+                var to = from
+                while to < run.to, !busy(to) { to += 1 }
+                if Double(to - from) * pace >= 1.5, middle(flow[from..<to].map(size)) < 0.35 {
+                    result.append(Take(from: max(start + edge, steps[from].time + 0.1), to: min(end - edge, steps[to - 1].time - 0.1), kind: .rough, shake: middle(Array(shakes[from..<to]))))
+                }
+                from = to
+            }
+        }
         for index in result.indices {
             result[index].from = max(start, result[index].from)
             result[index].to = min(end, result[index].to)
         }
         result = result.filter { $0.length >= 0.6 }.sorted { $0.from < $1.from }
-        return result.isEmpty ? whole : result
+        return result.isEmpty ? whole(wild.contains(true) || moving.contains(true) ? .rough : .still) : result
     }
 
     /// Средний ход и дрожь вокруг каждого замера.
@@ -379,8 +396,11 @@ enum Phases {
 
     /// Ровные движения в одну сторону, без разгона, торможения и рывков по краям.
     private static func moves(_ flow: [[Double]], _ moving: [Bool], _ wild: [Bool], _ pace: Double) -> [Move] {
+        // Суммы с начала: среднее любого отрезка сразу, даже если камера гуляла десять минут.
+        var sums = [[0.0, 0, 0, 0]]
+        for (index, step) in flow.enumerated() { sums.append((0..<4).map { sums[index][$0] + step[$0] }) }
         func mean(_ from: Int, _ to: Int) -> [Double] {
-            (0..<4).map { part in flow[from..<to].reduce(0) { $0 + $1[part] } / Double(to - from) }
+            (0..<4).map { (sums[to][$0] - sums[from][$0]) / Double(to - from) }
         }
         var parts = runs(moving)
         var index = 1
@@ -415,8 +435,18 @@ enum Phases {
             let wobble = (along.reduce(0) { $0 + ($1 - average) * ($1 - average) } / Double(along.count)).squareRoot()
             let total = flow[from..<to].reduce(0) { $0 + size($1) } / Double(to - from)
             let even = 1 - min(1, wobble / max(1e-9, average))
+            // Камера без остановки сменила направление: вправо, а потом вверх. Это две проводки, делим там, где поворот.
+            if norm <= 0.75 * total {
+                let least = Int((0.9 / pace).rounded(.up))
+                guard to - from >= 2 * least else { return }
+                func path(_ turn: Int) -> Double { Double(turn - from) * size(mean(from, turn)) + Double(to - turn) * size(mean(turn, to)) }
+                guard let turn = (from + least...to - least).max(by: { path($0) < path($1) }) else { return }
+                study(from, turn)
+                study(turn, to)
+                return
+            }
             // Кадр должен сместиться заметно: на 7 сотых своей длины.
-            guard norm > 0.75 * total, even > 0.35, length * usual >= 0.07 else { return }
+            guard even > 0.35, length * usual >= 0.07 else { return }
             result.append(Move(from: from, to: to, speed: usual, even: even, mean: way))
         }
         for part in parts where part.value { study(part.from, part.to) }
@@ -591,12 +621,30 @@ enum CameraReader {
         return (step, false)
     }
 
-    private static func orientation(_ transform: CGAffineTransform) -> CGImagePropertyOrientation {
+    static func orientation(_ transform: CGAffineTransform) -> CGImagePropertyOrientation {
+        let mirrored = transform.a * transform.d - transform.b * transform.c < 0   // фронтальная камера
         switch Int((atan2(transform.b, transform.a) * 2 / .pi).rounded()) {
-        case 1: return .right
-        case -1: return .left
-        case 2, -2: return .down
-        default: return .up
+        case 1: return mirrored ? .leftMirrored : .right
+        case -1: return mirrored ? .rightMirrored : .left
+        case 2, -2: return mirrored ? .upMirrored : .down
+        default: return mirrored ? .downMirrored : .up
         }
+    }
+
+    /// Рабочие части всех планов. Резкий подъём телефона похож на смену плана, и пол перед ним выглядел бы отдельным коротким кадром:
+    /// такие обрывки рядом с рывком отбрасываем, если есть из чего выбрать.
+    static func takes(_ shots: [Shot]) -> [[Take]] {
+        let all = shots.map { Phases.takes($0.steps, from: $0.from, to: $0.to) }
+        func hurried(_ step: CameraStep?) -> Bool {
+            guard let step else { return false }
+            return step.lost || (step.x * step.x + step.y * step.y).squareRoot() > 0.7
+        }
+        let good = all.indices.map { index -> [Take] in
+            let near = [index > 0 ? shots[index - 1].steps.last : nil, shots[index].steps.first, shots[index].steps.last,
+                        index + 1 < shots.count ? shots[index + 1].steps.first : nil]
+            let scrap = shots.count > 1 && shots[index].to - shots[index].from < 1.5 && near.contains(where: hurried)
+            return scrap ? [] : all[index].filter { $0.length >= 0.4 }
+        }
+        return good.contains { !$0.isEmpty } ? good : all
     }
 }

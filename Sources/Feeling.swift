@@ -96,6 +96,8 @@ enum Face {
 
 /// Смех, аплодисменты и крики: звуки, по которым видно сильный момент. Распознаёт сам iPhone.
 enum Reactions {
+    /// Звуки, ради которых клип под музыкой не глушим.
+    static let welcome: Set<String> = ["смех", "аплодисменты", "радостные крики"]
     private static let names: [String: String] = [
         "laughter": "смех", "giggling": "смех", "belly_laugh": "смех", "chuckle_chortle": "смех", "snicker": "смех", "baby_laughter": "смех",
         "applause": "аплодисменты", "clapping": "аплодисменты", "cheering": "радостные крики",
@@ -120,7 +122,8 @@ enum Reactions {
     }
 
     /// Ошибка не мешает автомонтажу: просто не будет подсказки. start — с какой секунды файла взят звук.
-    static func find(_ samples: [Float], rate: Double, start: Double) -> [Feeling] {
+    /// nil — не успели, стоит попробовать в другой раз.
+    static func find(_ samples: [Float], rate: Double, start: Double) -> [Feeling]? {
         guard samples.count > Int(rate * 1.5), let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
               let request = try? SNClassifySoundRequest(classifierIdentifier: .version1) else { return [] }
         request.windowDuration = CMTime(seconds: 1.5, preferredTimescale: 600)
@@ -137,7 +140,7 @@ enum Reactions {
             analyzer.analyze(buffer, atAudioFramePosition: AVAudioFramePosition(from))
         }
         analyzer.completeAnalysis()
-        guard listener.finished.wait(timeout: .now() + 20) == .success else { return [] }
+        guard listener.finished.wait(timeout: .now() + 20) == .success else { return nil }
         return join(listener.found.map { ($0.from + start, $0.to + start, $0.name, $0.score) })
     }
 

@@ -44,6 +44,8 @@ struct ChatView: View {
         .padding(.bottom, typing ? 8 : PageMenu.inset)
         // Речь разобрана не на том языке: разбираем заново, кадры при этом берутся готовые.
         .onChange(of: language) { _, _ in if let wish = chat.ready { montage(wish, always: true) } }
+        // Ответ вставили в поле, пока Kadr был занят: применяем, как только он освободился.
+        .onChange(of: chat.busy) { _, busy in if !busy { _ = took(text) } }
         .confirmationDialog("Отправить расшифровку речи?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                             titleVisibility: .visible, presenting: asking) { asked in
             Button("Отправлять в \(model.service.company)") {
@@ -100,6 +102,8 @@ struct ChatView: View {
                             ProgressView()
                             Text(status).foregroundStyle(.secondary)
                         }
+                    } else if let answer = chat.unfinished {
+                        Button("Продолжить") { chat.paste(answer, store: store, player: player) }.buttonStyle(.borderedProminent)
                     } else if let wish = chat.paused {
                         Button("Продолжить разбор") { montage(wish) }.buttonStyle(.borderedProminent)
                     } else if let wish = chat.ready {

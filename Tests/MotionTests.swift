@@ -113,9 +113,43 @@ final class MotionTests: XCTestCase {
         XCTAssertEqual(action[0].to, 5.3, accuracy: 0.3)
 
         let short = Phases.takes(steps([(0.4, 0, 0, 0, 0.02)]), from: 2, to: 2.4)
-        XCTAssertEqual(short.map(\.kind), [.rough], "слишком короткий план остаётся почти целиком")
+        XCTAssertEqual(short.map(\.kind), [.still], "короткий спокойный план остаётся почти целиком")
         XCTAssertGreaterThan(short[0].length, 0.3)
         XCTAssertEqual(Phases.takes([], from: 0, to: 3).count, 1)
+        XCTAssertEqual(Phases.takes(steps([(1.1, 0, 0, 0, 0.02)]), from: 0, to: 1.1).map(\.kind), [.still], "секунда со штатива — не тряска")
+
+        // Повели вправо и, не останавливаясь, вверх: это две проводки, а не одно ожидание перед ними.
+        let turn = Phases.takes(steps([(2, 0, 0, 0, 0.02), (2, 0.15, 0, 0, 0.02), (2, 0, -0.15, 0, 0.02)]), from: 0, to: 6)
+        XCTAssertEqual(turn.map(\.title), ["камера едет вправо", "камера идёт вверх"], "\(turn)")
+        XCTAssertEqual(turn[0].from, 2, accuracy: 0.3)
+        // Две секунды ожидания, потом ходьба с сильной качкой: ходьба не пропадает.
+        let walk = Phases.takes(steps([(2, 0, 0, 0, 0.02), (6, 0.02, 0, 0.03, 0.25)]), from: 0, to: 8)
+        XCTAssertGreaterThan(walk.last?.to ?? 0, 6, "\(walk)")
+    }
+
+    /// Телефон резко подняли от пола: пол не становится отдельным кадром. Настоящие короткие планы остаются.
+    func testQuickRaise() {
+        typealias Shot = CameraReader.Shot
+        let calm = steps([(0.7, 0, 0, 0, 0.02)])
+        var scene = steps([(0.2, 0, 1.5, 0, 0.05), (4, 0, 0, 0, 0.02)])
+        for index in scene.indices { scene[index].time += 0.8 }
+        let raised = CameraReader.takes([Shot(from: 0, to: 0.7, steps: calm), Shot(from: 0.8, to: 5, steps: scene)])
+        XCTAssertEqual(raised.map(\.count), [0, 1], "\(raised)")
+        XCTAssertGreaterThan(raised[1][0].from, 0.95)
+
+        var second = calm
+        for index in second.indices { second[index].time += 0.8 }
+        let edited = CameraReader.takes([Shot(from: 0, to: 0.7, steps: calm), Shot(from: 0.8, to: 1.5, steps: second)])
+        XCTAssertEqual(edited.map(\.count), [1, 1], "смонтированное видео из коротких планов")
+        XCTAssertEqual(CameraReader.takes([Shot(from: 0, to: 0.7, steps: [])]).map(\.count), [1], "совсем без кадров не остаёмся")
+    }
+
+    func testOrientation() {
+        func way(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat) -> CGImagePropertyOrientation {
+            CameraReader.orientation(CGAffineTransform(a: a, b: b, c: c, d: d, tx: 0, ty: 0))
+        }
+        XCTAssertEqual([way(1, 0, 0, 1), way(0, 1, -1, 0), way(-1, 0, 0, -1), way(0, -1, 1, 0)], [.up, .right, .down, .left])
+        XCTAssertEqual([way(-1, 0, 0, 1), way(0, 1, 1, 0), way(1, 0, 0, -1), way(0, -1, -1, 0)], [.upMirrored, .leftMirrored, .downMirrored, .rightMirrored])
     }
 
     /// Замеры двух настоящих съёмок с рук. Строка — время в тысячных и ход камеры в десятитысячных доли кадра, последнее — движение в самом кадре.
@@ -271,6 +305,31 @@ final class MotionTests: XCTestCase {
         XCTAssertEqual(covered.overlays.first?.end, covered.duration)
     }
 
+    /// Перенос куска не показывает одно место дважды и не заходит на речь.
+    func testNoRepeats() throws {
+        var (project, library) = sample()
+        func cut(_ file: String, _ spans: [(Double, Double)]) throws -> [[Double]] {
+            try Montage.build(spans.map { .init(file: file, from: $0.0, to: $0.1) }, in: project, library).project.clips
+                .map { [seconds($0.inPoint), seconds($0.outPoint)] }
+        }
+        // Улыбка на пятой секунде показана один раз, хотя соседние куски начинаются рядом с ней.
+        XCTAssertEqual(try cut("walk", [(4.6, 5.2), (3, 4.6), (5.2, 6)]), [[4.6, 5.2], [3, 4.6], [5.2, 6]])
+        // Место, куда просится первый кусок, дальше нужно второму.
+        XCTAssertEqual(try cut("walk", [(0.5, 2), (2, 3.4)]), [[3.4, 4.9], [2, 3.4]])
+        // Свободного места нет: остаётся часть куска, где камера готова.
+        XCTAssertEqual(try cut("walk", [(2, 5), (5, 7)]), [[2, 5], [5, 6]])
+        // При переносе кусок зашёл бы на слово «Пока»: остаётся своя готовая часть.
+        let tail = try cut("talk", [(9.5, 12)])[0]
+        XCTAssertGreaterThanOrEqual(tail[0], 9.5)
+        XCTAssertEqual(tail[1], 11.7)
+        // Обрезанный автором клип не превращается во вспышку.
+        project.clips[0].inPoint = 900
+        project.clips[0].outPoint = 1500
+        XCTAssertEqual(try cut("walk", [(1.5, 2.5)]), [[1.5, 2.5]])
+        library.footage["walk"]?.takes = []
+        XCTAssertEqual(try cut("walk", [(1.5, 2.5)]), [[1.5, 2.5]])
+    }
+
     /// Подгонка под удары не должна вернуть в ролик опускание камеры.
     func testBeatsStayInside() throws {
         var (project, library) = sample()
@@ -302,6 +361,15 @@ final class MotionTests: XCTestCase {
             XCTAssertTrue(text.contains(part), "\(part)\n\(text)")
         }
         XCTAssertFalse(text.contains("0.00-2.00"), "нерабочее место не предлагаем")
+        XCTAssertTrue(text.contains("эмоции: смех 6.50-8.00, пик 7.20"), text)
+
+        // Смех на дрожащем кадре не теряется среди картинок ровнее.
+        library.footage["talk"]?.pieces = (0..<10).map { Piece(from: Double($0), to: Double($0) + 1, shot: 0, blurred: $0 == 7, light: 0.5, pan: 0, shake: 0, camera: "камера стоит") }
+        XCTAssertTrue(try XCTUnwrap(library.describe(project)).contains("кадр 7.00-8.00: камера стоит, смех"))
+        // Оставленный автором кусок вне рабочей части всё равно виден.
+        project.clips[0].inPoint = 600
+        project.clips[0].outPoint = 1080
+        XCTAssertTrue(try XCTUnwrap(library.describe(project)).contains("кадр 1.00-1.80: камера не успокоилась"))
         for word in ["Камера готова", "Пик не режь"] { XCTAssertTrue(ChatTools.montage.contains(word), word) }
     }
 

@@ -24,6 +24,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var ready: String?
     /// Просьба, разбор для которой прервали.
     @Published private(set) var paused: String?
+    /// Вставленный ответ, применение которого прервали: Claude для него больше не нужен.
+    @Published private(set) var unfinished: String?
     /// Прерван ли ответ, который можно продолжить без нового сообщения.
     @Published private var canRetry = false
     @Published private(set) var spent = 0.0
@@ -71,6 +73,7 @@ final class ChatModel: ObservableObject {
         asked = nil
         ready = nil
         paused = nil
+        unfinished = nil
         reading = nil
         session += 1
         assembled = nil
@@ -83,6 +86,7 @@ final class ChatModel: ObservableObject {
         guard !busy else { return }
         ready = nil
         paused = nil
+        unfinished = nil
         if model.service != service {
             messages = []
             service = model.service
@@ -215,6 +219,7 @@ final class ChatModel: ObservableObject {
         busy = true
         ready = nil
         paused = nil
+        unfinished = nil
         correction = nil
         canRetry = false
         let project = store.project, current = session, language = language
@@ -274,6 +279,7 @@ final class ChatModel: ObservableObject {
         let montage = montage || !store.project.sources.isEmpty
         asked = (text, Array(talk), montage)
         correction = nil
+        unfinished = nil
         ready = nil
         paused = nil
         entries.append(Entry(kind: .user, text: text))
@@ -286,7 +292,10 @@ final class ChatModel: ObservableObject {
         guard !busy else { return }
         busy = true
         correction = nil
+        ready = nil
         paused = nil
+        unfinished = nil
+        let current = session
         work = Task {
             defer { busy = false }
             do {
@@ -294,8 +303,10 @@ final class ChatModel: ObservableObject {
                 // Разбора может не быть: систему попросили освободить место или Kadr обновили. Без него монтаж собрался бы вслепую.
                 if answer.commands.contains(where: { $0.name == "build_montage" }) { try await readAgain(store.project) }
                 try await apply(answer.commands, store, player)
+                if answer.cut { entries.append(Entry(kind: .problem, text: "Конец ответа не скопировался: монтаж собран, остальное, например субтитры, не применено.")) }
                 if !answer.note.isEmpty { entries.append(Entry(kind: .answer, text: answer.note)) }
             } catch is CancellationError {
+                if session == current { unfinished = text }
                 if !entries.isEmpty { entries.append(Entry(kind: .problem, text: "Остановлено, проект не изменён.")) }
             } catch {
                 if let rejection = error as? Handoff.Rejection {
@@ -310,7 +321,12 @@ final class ChatModel: ObservableObject {
     }
 
     private func readAgain(_ project: Project) async throws {
-        guard project.footageClips.contains(where: { Library.ready($0) == nil }) else { return }
+        // Разбор мог прерваться на середине: картинка есть, а речи ещё нет.
+        let complete = project.footageClips.allSatisfy { clip in
+            guard let ready = Library.ready(clip), ready.listened else { return false }
+            return !ready.hasSound || ready.speech.values.contains(where: \.done)
+        }
+        if complete { return }
         let current = session
         UIApplication.shared.isIdleTimerDisabled = true
         defer {

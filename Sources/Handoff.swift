@@ -12,6 +12,8 @@ enum Handoff {
     struct Answer {
         let note: String
         let commands: [Command]
+        /// Конец ответа потерялся при копировании, а монтаж уцелел.
+        var cut = false
     }
 
     /// Ошибка в самих командах: исправить её может только Claude.
@@ -73,12 +75,16 @@ enum Handoff {
             throw ChatError.message("В скопированном тексте нет команд. Скопируйте ответ Claude целиком. Если он задал вопрос, ответьте ему там же и скопируйте следующий ответ.")
         }
         var items = last.items
+        var first = found.count - 1
         if !found.allSatisfy({ NSArray(array: $0.items).isEqual(to: last.items) }) {
-            // Скопировали вместе с прошлыми вариантами. Монтаж собирает ролик заново, поэтому всё до последнего монтажа уже не важно.
+            // Скопировали вместе с прошлыми вариантами. Монтаж собирает ролик заново, поэтому из сказанного до него важны только цвет, музыка и формат,
+            // и то если они относятся к этому варианту, а не к прошлому.
             guard let index = found.lastIndex(where: { rebuilds($0.items) }) else {
                 throw Rejection(reason: "There are \(found.count) different command lists, exactly one is needed.")
             }
-            items = found[index...].flatMap(\.items)
+            first = (found[..<index].lastIndex { rebuilds($0.items) } ?? -1) + 1
+            let lasting = ["set_color", "add_color_node", "update_music", "set_project"]
+            items = found[first..<index].flatMap(\.items).filter { lasting.contains($0["name"] as? String ?? "") } + found[index...].flatMap(\.items)
         }
         guard !items.isEmpty else { throw Rejection(reason: "commands must be a non-empty list of objects.") }
         let commands = try items.enumerated().map { index, item in
@@ -87,13 +93,21 @@ enum Handoff {
             let input = item["input"] as? [String: Any] ?? item.filter { !["name", "save_as", "input"].contains($0.key) }
             return Command(name: name, input: input, saveAs: (item["save_as"] as? String).map(alias))
         }
-        let before = found.count > 1 ? found[found.count - 2].range.upperBound : source.startIndex
-        let around = String(source[before..<last.range.lowerBound]) + "\n" + String(source[last.range.upperBound...])
+        // Слова Claude вокруг списков, без прошлых вариантов.
+        var around = ""
+        var from = first > 0 ? found[first - 1].range.upperBound : source.startIndex
+        for list in found[first...] {
+            around += source[from..<list.range.lowerBound] + "\n"
+            from = list.range.upperBound
+        }
+        around += source[from...]
+        let cut = lists(in: source).isEmpty && (straight(source).contains("\"commands\"") || source[last.range.upperBound...].contains("{"))
+        if cut, let brace = around.firstIndex(of: "{") { around = String(around[..<brace]) }
         let lines = around.components(separatedBy: "\n").filter { line in
             let line = line.trimmingCharacters(in: .whitespaces)
-            return !line.hasPrefix("```") && !["[", "]", "{", "}", "]}"].contains(line)
+            return !line.hasPrefix("```") && !["[", "]", ",", "{", "}", "]}"].contains(line)
         }
-        return Answer(note: lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), commands: commands)
+        return Answer(note: lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), commands: commands, cut: cut)
     }
 
     private static func rebuilds(_ items: [[String: Any]]) -> Bool { items.contains { $0["name"] as? String == "build_montage" } }
@@ -129,7 +143,8 @@ enum Handoff {
         guard let first = found.first, let last = found.last else { return [] }
         let items = found.flatMap(\.items)
         // Список был, но оборвался: половина обычных правок опасна, а целый монтаж годится и без хвоста.
-        if straight(text).contains("\"commands\""), !rebuilds(items) { return [] }
+        let torn = straight(text).contains("\"commands\"") || text[last.range.upperBound...].contains("{")
+        if torn, !rebuilds(items) { return [] }
         return [(range: first.range.lowerBound..<last.range.upperBound, items: items)]
     }
 

@@ -191,6 +191,16 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(names("{\"commands\": [\(captions)]}\nТеперь короче:\n" + whole), both, "вместе с прошлым вариантом")
         XCTAssertEqual(names(String(whole.dropLast(12))), ["build_montage"], "оборван хвост, а монтаж целый")
         XCTAssertEqual(names(String(whole.prefix(60))), [], "оборван сам монтаж")
+        let cut = try Handoff.read("Ролик 20 секунд.\n" + whole.dropLast(12))
+        XCTAssertTrue(cut.cut)
+        XCTAssertEqual(cut.note, "Ролик 20 секунд.", "обрывки команд за слова Claude не считаем")
+        XCTAssertFalse(try Handoff.read(whole).cut)
+        // Цвет и музыка отдельным блоком перед монтажом остаются в силе, а от прошлого варианта — нет.
+        let color = "{\"commands\": [{\"name\": \"set_color\", \"input\": {\"id\": \"c1\", \"exposure\": 1}}]}"
+        XCTAssertEqual(names("Светлее.\n\(color)\nТеперь монтаж:\n\(whole)"), ["set_color"] + both)
+        XCTAssertEqual(try Handoff.read("Светлее.\n\(color)\nТеперь монтаж:\n\(whole)").note, "Светлее.\n\nТеперь монтаж:")
+        XCTAssertEqual(names("\(color)\n\(whole)\nКороче:\n{\"commands\": [\(montage)]}"), ["build_montage"])
+        XCTAssertEqual(names("[{\"name\": \"split_clip\", \"input\": {\"id\": \"c1\", \"time\": 3}}, {\"name\": \"delete_it"), [], "половина правок без списка")
         let flat = try Handoff.read("{\"commands\": [{\"name\": \"add_captions\", \"language\": \"ru-RU\"}]}")
         XCTAssertEqual(flat.commands[0].input["language"] as? String, "ru-RU")
         let broken = "{\"commands\": [{\"name\": \"add_text\", \"input\": {\"text\": \"Две\nстроки\", \"start\": 0, \"duration\": 2}}]}"
