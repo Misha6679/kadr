@@ -62,12 +62,6 @@ struct Footage: Codable, Equatable {
         return middle(near.compactMap(\.focus))
     }
 
-    /// Часть файла рядом с этим местом, где камера уже готова.
-    func take(near from: Double, _ to: Double) -> Take? {
-        func common(_ take: Take) -> Double { min(take.to, to) - max(take.from, from) }   // меньше нуля — расстояние до части
-        return takes?.max { common($0) < common($1) }
-    }
-
     /// Камеру наводили на кадр или опускали хотя бы полсекунды.
     var startsLate: Bool {
         guard let takes, let first = takes.first, let last = takes.last else { return false }
@@ -353,8 +347,8 @@ enum FootageReader {
         if coarse { problems.append("Ход камеры измерен не везде, там начало и конец кадра проверьте сами") }
         var found = [clips.count == 1 && files == 1 ? "Видео разобрано" : "Разобрано видео: \(files) из \(clips.count)"]
         if spoken >= 1 { found.append("речи \(timeLabel(ticks(spoken)))") } else if !unheard { found.append("речи нет") }
-        if trimmed > 0 { found.append("камера готова не сразу: \(trimmed)") }
-        if !moods.isEmpty { found.append("эмоции: " + moods.prefix(4).joined(separator: ", ")) }
+        if trimmed > 0 { found.append("неудачное начало или конец: \(trimmed)") }
+        if !moods.isEmpty { found.append("эмоции и звуки: " + moods.prefix(4).joined(separator: ", ")) }
         if project.music.isEmpty { found.append("музыки нет, добавить можно на Edit") } else {
             found.append(bpm.map { "музыка \(Int($0.rounded())) уд/мин" } ?? "ритм музыки не найден")
         }

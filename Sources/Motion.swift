@@ -574,9 +574,12 @@ enum CameraReader {
         var step = CameraStep(time: (a.time + b.time) / 2)
         let found = gap < 0.5 ? Alignment.between(a.levels, b.levels) : nil
         let difference = zip(a.histogram, b.histogram).reduce(Float(0)) { $0 + abs($1.0 - $1.1) } / 2
-        guard let found, found.fit >= 0.35 else {
+        // Чужие кадры тоже можно как-то совместить, но плохо или немыслимо большим сдвигом.
+        let size = found.map { max(abs($0.x), abs($0.y), abs($0.scale), abs($0.roll)) / gap } ?? 0
+        let cut = difference >= 0.25 && (found == nil || found!.fit < 0.6 || size > 3)
+        guard let found, found.fit >= 0.6, !cut else {
             step.lost = true
-            return (step, difference >= 0.25)
+            return (step, cut)
         }
         // Картинка едет навстречу камере. Поворот исходника переводит сдвиг в стороны экрана.
         let x = -found.x / gap, y = -found.y / gap

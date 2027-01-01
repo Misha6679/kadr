@@ -56,7 +56,13 @@ enum Face {
     static var isReady: Bool { model != nil }
 
     /// box — лицо в долях кадра, начало внизу слева, как отдаёт Vision.
+    /// Смотрим дважды, вплотную и с запасом: если ответы расходятся, среднее не дотянет до порога, и мы промолчим.
     static func scores(_ image: CGImage, _ box: CGRect) -> [Double]? {
+        guard let near = answer(image, box), let far = answer(image, box.insetBy(dx: -0.15 * box.width, dy: -0.15 * box.height)) else { return nil }
+        return zip(near, far).map { ($0 + $1) / 2 }
+    }
+
+    static func answer(_ image: CGImage, _ box: CGRect) -> [Double]? {
         guard let model, let pixels = crop(image, box),
               let input = try? MLMultiArray(shape: [1, 1, side as NSNumber, side as NSNumber], dataType: .float32) else { return nil }
         for (index, value) in pixels.enumerated() { input[index] = NSNumber(value: Float(value)) }
@@ -93,7 +99,7 @@ enum Reactions {
         "laughter": "смех", "giggling": "смех", "belly_laugh": "смех", "chuckle_chortle": "смех", "snicker": "смех", "baby_laughter": "смех",
         "applause": "аплодисменты", "clapping": "аплодисменты", "cheering": "радостные крики",
         "screaming": "крик", "shout": "крик", "yell": "крик", "children_shouting": "крик",
-        "crying_sobbing": "плач", "baby_crying": "плач", "singing": "пение"
+        "crying_sobbing": "плач", "baby_crying": "плач"
     ]
 
     private final class Listener: NSObject, SNResultsObserving {
@@ -134,11 +140,11 @@ enum Reactions {
         return join(listener.found.map { ($0.from + start, $0.to + start, $0.name, $0.score) })
     }
 
-    /// Соседние окна с одним звуком — одно событие.
+    /// Соседние окна с одним звуком — одно событие, даже если на миг уверенность просела.
     static func join(_ found: [(from: Double, to: Double, name: String, score: Double)]) -> [Feeling] {
         var result: [Feeling] = []
         for item in found.sorted(by: { $0.from < $1.from }) {
-            if let index = result.lastIndex(where: { $0.name == item.name && item.from <= $0.to + 0.1 }) {
+            if let index = result.lastIndex(where: { $0.name == item.name && item.from <= $0.to + 1 }) {
                 result[index].to = max(result[index].to, item.to)
                 if item.score > result[index].strength {
                     result[index].strength = item.score
