@@ -310,7 +310,8 @@ enum Phases {
             length(a) * a.even * (a.speed < 0.6 ? 1 : 0.3) < length(b) * b.even * (b.speed < 0.6 ? 1 : 0.3)
         }
         // Бросок телефона перед проводкой намного быстрее её самой.
-        if let main { moves = moves.filter { $0.speed < 2 * main.speed } }
+        let found = moves
+        if let main { moves = moves.filter { $0.speed < 2 * main.speed || ($0.speed < 0.35 && length($0) >= 1.5) } }
 
         var still: [Span] = []
         for run in runs(zip(wild, moving).map { !$0 && !$1 }) where run.value {
@@ -346,12 +347,14 @@ enum Phases {
             while from < run.to {
                 func busy(_ index: Int) -> Bool {
                     let time = steps[index].time
+                    if found.contains(where: { $0.from <= index && index < $0.to }) { return true }
                     return still.contains { time > $0.from - 0.3 && time < $0.to + 0.3 } || result.contains { time > $0.from - 0.3 && time < $0.to + 0.3 }
                 }
                 guard !busy(from) else { from += 1; continue }
                 var to = from
                 while to < run.to, !busy(to) { to += 1 }
-                if Double(to - from) * pace >= 1.5, middle(flow[from..<to].map(size)) < 0.35 {
+                let span = Double(to - from) * pace
+                if span >= 1.5, span > rest || middle(flow[from..<to].map(size)) < 0.35 {
                     result.append(Take(from: max(start + edge, steps[from].time + 0.1), to: min(end - edge, steps[to - 1].time - 0.1), kind: .rough, shake: middle(Array(shakes[from..<to]))))
                 }
                 from = to
@@ -606,8 +609,9 @@ enum CameraReader {
         let difference = zip(a.histogram, b.histogram).reduce(Float(0)) { $0 + abs($1.0 - $1.1) } / 2
         // Чужие кадры тоже можно как-то совместить, но плохо или немыслимо большим сдвигом.
         let size = found.map { max(abs($0.x), abs($0.y), abs($0.scale), abs($0.roll)) / gap } ?? 0
-        let cut = difference >= 0.25 && (found == nil || found!.fit < 0.6 || size > 3)
-        guard let found, found.fit >= 0.6, !cut else {
+        let fit = found?.fit ?? 0
+        let cut = difference >= 0.25 && (fit < 0.6 || (size > 3 && fit < 0.85))
+        guard let found, fit >= 0.6, size <= 3 else {
             step.lost = true
             return (step, cut)
         }
