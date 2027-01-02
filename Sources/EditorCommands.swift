@@ -383,17 +383,39 @@ enum EditorCommands {
     private static func buildMontage(_ strict: Arguments, _ project: inout Project, _ library: Library) throws -> Outcome {
         let args = strict.loose
         guard let list = try args.objects("segments"), !list.isEmpty else { throw ChatError.message("segments is required") }
+        // Номера кадров действуют только для своих листов. В ответе из буфера код раньше проверяет ChatModel.
+        if let code = try args.string("sheet"), !library.code.isEmpty, code != library.code {
+            throw ChatError.message("sheet \(code) does not match the current footage, its code is \(library.code)")
+        }
         let files = Dictionary(project.footageClips.map { (tag(file: $0.fileName), $0.fileName) }, uniquingKeysWith: { first, _ in first })
         func file(_ args: Arguments) throws -> String? {
             files[(try args.string("source") ?? "").trimmingCharacters(in: .whitespaces).lowercased()]
         }
-        var skipped = 0
+        var skipped = 0, framed = false, timed = false
         let segments = try list.compactMap { entry -> Montage.Segment? in
-            guard let source = try file(entry), let from = try entry.number("from"), let to = try entry.number("to") else {
+            var segment: Montage.Segment
+            let from = try entry.number("from"), to = try entry.number("to"), length = try entry.number("seconds")
+            if let number = try entry.number("frame").map({ Int(clamp($0, 0, 9999)) - 1 }), library.cells.indices.contains(number) {
+                let cell = library.cells[number]
+                guard files.values.contains(cell.file) else {
+                    skipped += 1
+                    return nil
+                }
+                // Без сетки длину называет Claude, а кадр с листа остаётся внутри куска.
+                let asked = from.flatMap { start in to.map { end in abs(end - start) } }
+                let need = clamp(length ?? asked ?? 1.5, 0.4, 10)
+                let low = clamp(cell.time - 0.4 * need, min(cell.piece.from, cell.time), cell.time)
+                segment = Montage.Segment(file: cell.file, from: low, to: low + need)
+                segment.moment = cell.time
+                framed = true
+                if length != nil { timed = true }
+            } else if let source = try file(entry), let from, let to {
+                segment = Montage.Segment(file: source, from: from, to: to)
+            } else {
                 skipped += 1
                 return nil
             }
-            var segment = Montage.Segment(file: source, from: from, to: to)
+            segment.slots = Int(clamp(try entry.number("slots") ?? 1, 1, 8))
             segment.speed = clamp(try entry.number("speed") ?? 1, 0.25, 4)
             segment.transition = try entry.string("transition").flatMap(TransitionKind.init(rawValue:))
             segment.text = try entry.string("text")
@@ -401,9 +423,14 @@ enum EditorCommands {
             return segment
         }
         guard !segments.isEmpty else {
-            throw ChatError.message("No usable segments: each needs source, from and to. Sources: \(files.keys.sorted().joined(separator: ", "))")
+            throw ChatError.message("No usable segments: each needs frame, or source with from and to. Frames: 1 to \(library.cells.count). Sources: \(files.keys.sorted().joined(separator: ", "))")
         }
-        let built = try Montage.build(segments, in: project, library)
+        // Если Claude выбрал кадры, а про сетку промолчал, музыка всё равно важнее его длин. Но фразы в сетку не режем.
+        let spoken = segments.filter { piece in
+            piece.moment == nil && library.words(piece.file).contains { $0.start + $0.duration / 2 > min(piece.from, piece.to) && $0.start + $0.duration / 2 < max(piece.from, piece.to) }
+        }.count
+        let wanted = try spoken * 2 < segments.count && (args.flag("grid") ?? (framed && !timed && spoken == 0))
+        let built = try Montage.build(segments, grid: wanted ? Montage.grid(project, library) : nil, in: project, library)
         let note = skipped > 0 ? built.note + ", непонятных кусков пропущено: \(skipped)" : built.note
         project = built.project
         let clips = project.clips.map { describe(project, clip: $0.id) }
@@ -621,6 +648,7 @@ final class Arguments {
     func flag(_ key: String) throws -> Bool? {
         guard let found = value(key) else { return nil }
         guard let number = found as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            if forgiving { return (found as? String).map { $0.lowercased() == "true" } }
             throw ChatError.message("\(key) must be true or false")
         }
         return number.boolValue

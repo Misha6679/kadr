@@ -18,7 +18,7 @@ struct Footage: Codable, Equatable {
         var done = false
     }
 
-    static let version = 2
+    static let version = 3
     var version = Footage.version
     var covered: Span          // какая часть файла разобрана
     var first: Double          // начало видеодорожки, не всегда 0
@@ -91,13 +91,15 @@ struct Span: Codable, Equatable {
     var from: Double, to: Double
 }
 
-/// Ритм и громкие места песни.
+/// Ритм, удары и громкие места песни.
 struct Tune: Codable, Equatable {
-    static let version = 1
+    static let version = 2
     var version = Tune.version
     var length: Double
     var rhythm: Rhythm?
     var loud: [Span] = []
+    var hits: [Hit] = []
+    var pulse = Data()         // огибающая атак, 100 значений в секунду
 
     /// Места, где песня звучит в полную силу, не короче четырёх секунд.
     static func loudParts(_ samples: [Float], rate: Double) -> [Span] {
@@ -130,6 +132,11 @@ struct Library {
     var footage: [String: Footage] = [:]
     var tunes: [String: Tune] = [:]
     var language = "ru-RU"
+    /// Номер места съёмки для каждого куска файла. Пусто, пока места не сравнивали.
+    var places: [String: [Int]] = [:]
+    /// Кадры с листов, которые видел Claude: по ним номер кадра превращается в файл и секунду.
+    var cells: [Sheet.Cell] = []
+    var code = ""
 
     /// Папка кэша. Система может её очистить, тогда разбор повторится.
     static var folder: URL {
@@ -169,6 +176,7 @@ struct Library {
         for item in project.music {
             if let ready = read(Tune.self, item.fileName), ready.version == Tune.version { result.tunes[item.fileName] = ready }
         }
+        result.places = Atlas.ready(result.footage)?.places ?? [:]
         return result
     }
 
@@ -181,6 +189,63 @@ struct Library {
         var result = self
         result.language = other
         return result
+    }
+}
+
+/// Какие куски сняты с одного места и ракурса. Считается сразу для всех видео проекта: номера имеют смысл только вместе.
+struct Atlas: Codable, Equatable {
+    var stamp: String
+    var places: [String: [Int]]   // по кускам каждого файла
+
+    /// У каждого набора видео свой файл: разбор другого проекта этот не сотрёт.
+    private static func file(_ footage: [String: Footage]) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in footage.keys.sorted().joined(separator: " ").utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
+        return "places-" + String(hash, radix: 16)
+    }
+
+    /// Годится ли сохранённое сравнение: те же файлы, разобранные так же.
+    private static func stamp(_ footage: [String: Footage]) -> String {
+        footage.keys.sorted().map { name -> String in
+            guard let item = footage[name] else { return name }
+            return "\(name) \(item.version) \(item.covered.from) \(item.covered.to) \(item.pieces.count)"
+        }.joined(separator: "\n")
+    }
+
+    static func ready(_ footage: [String: Footage]) -> Atlas? {
+        guard !footage.isEmpty, let found = Library.read(Atlas.self, file(footage)), found.stamp == stamp(footage) else { return nil }
+        return found
+    }
+
+    static func refresh(_ footage: [String: Footage]) throws {
+        guard !footage.isEmpty, ready(footage) == nil else { return }
+        var prints: [PlacePrint?] = [], tied: [Int] = []
+        var next = 0
+        let names = footage.keys.sorted()
+        for name in names {
+            var known: [Int: Int] = [:]
+            for piece in footage[name]?.pieces ?? [] {
+                // Куски одной рабочей части продолжают друг друга: сравнивать их незачем.
+                let middle = (piece.from + piece.to) / 2
+                let take = footage[name]?.takes?.firstIndex { $0.from <= middle && $0.to >= middle } ?? 10_000 + piece.shot
+                if known[take] == nil {
+                    known[take] = next
+                    next += 1
+                }
+                prints.append(piece.print)
+                tied.append(known[take] ?? 0)
+            }
+        }
+        let groups = Places.groups(prints, tied: tied)
+        try Task.checkCancellation()
+        var places: [String: [Int]] = [:]
+        var from = 0
+        for name in names {
+            let count = footage[name]?.pieces.count ?? 0
+            places[name] = Array(groups[from..<from + count])
+            from += count
+        }
+        Library.write(Atlas(stamp: stamp(footage), places: places), file(footage))
     }
 }
 
@@ -224,7 +289,10 @@ extension Project {
             result.append(whole)
         }
         for index in result.indices { result[index].markers.sort { $0.time < $1.time } }
-        return result
+        // Порядок файлов не меняется от перестановки клипов автомонтажом: от него зависят номера кадров на листах.
+        var order: [String: Int] = [:]
+        for clip in sources + clips + overlays.map(\.clip) where order[clip.fileName] == nil { order[clip.fileName] = order.count }
+        return result.sorted { order[$0.fileName, default: 0] < order[$1.fileName, default: 0] }
     }
 
     /// Части файла, которые оставил пользователь. Вырезанное им не показываем Claude и не возвращаем в ролик.
@@ -340,6 +408,10 @@ enum FootageReader {
             }
             try Task.checkCancellation()
         }
+        if files > 0 {
+            await progress("Сравниваю места съёмки", 1)
+            try Atlas.refresh(Library.load(for: project, language: language).footage)
+        }
         var bpm: Double?
         for item in project.music {
             await progress("Слушаю музыку", 1)
@@ -409,7 +481,9 @@ enum FootageReader {
         let length = seconds(item.sourceDuration), rate = 22050.0
         let sound = try await SoundFile.read(item.url, from: 0, to: length, rate: rate, channels: 1)[0]
         try Task.checkCancellation()
-        let tune = Tune(length: length, rhythm: BeatFinder.find(sound, rate: rate), loud: Tune.loudParts(sound, rate: rate))
+        let (hits, pulse) = CutGrid.listen(sound, rate: rate)
+        let tune = Tune(length: length, rhythm: BeatFinder.find(sound, rate: rate), loud: Tune.loudParts(sound, rate: rate),
+                        hits: hits, pulse: Data(pulse))
         Library.write(tune, item.fileName)
         return tune
     }
@@ -418,7 +492,7 @@ enum FootageReader {
 
     /// Ход камеры меряем по всему видео подряд. Если материала больше 15 минут или файл так не читается, смотрим отдельные кадры.
     private static func see(_ url: URL, _ part: Span, total: Double, progress: (Double) async -> Void) async throws -> Footage {
-        let target = max(3, total / 120)
+        let target = max(2, total / 120)
         var failed = false
         if total <= longest {
             do {
@@ -514,8 +588,9 @@ enum FootageReader {
             if log { result.pieces[index].light = 0.5 }
             let faces = result.gaze.filter { $0.time >= piece.from && $0.time < piece.to }
             result.pieces[index].faceHeight = faces.map(\.height).max() ?? 0
-            if let image = try? await generator.image(at: CMTime(seconds: (piece.from + piece.to) / 2, preferredTimescale: 6000)).image {
+            if let image = try? await generator.image(at: CMTime(seconds: piece.best ?? (piece.from + piece.to) / 2, preferredTimescale: 6000)).image {
                 Eye.describe(image, &result.pieces[index])
+                result.pieces[index].print = Places.describe(image)
             } else {
                 blind += 1
             }
@@ -587,7 +662,8 @@ extension Library {
     private static let fillers: Set<String> = ["ну", "вот", "короче", "типа", "значит", "э", "эм", "ээ", "мм", "um", "uh"]
 
     /// Текст разбора для Claude. nil, если ни один файл ещё не разобран.
-    func describe(_ project: Project) -> String? {
+    /// cells — кадры под номерами, которые Claude уже видел; без них номера считаются заново.
+    func describe(_ project: Project, cells seen: [Sheet.Cell]? = nil) -> String? {
         let clips = project.footageClips
         guard clips.contains(where: { footage[$0.fileName] != nil }) else { return nil }
         var lines = ["Язык речи: \(language)"]
@@ -598,13 +674,110 @@ extension Library {
             lines.append("Музыка m\(EditorCommands.tag(item.id)) «\(item.title)»: " + parts.joined(separator: ", "))
         }
         if project.music.isEmpty { lines.append("Музыки нет") }
-        // Много похожих строк только мешают выбирать: у файлов без речи показываем лучшие куски.
-        let limit = max(3, 60 / max(1, clips.count))
-        for clip in clips { lines += describe(clip, in: project, limit: min(limit, 14)) }
+        if let grid = Montage.grid(project, self) { lines.append(Self.describe(grid)) }
+        let cells = seen ?? choice(project)
+        for clip in clips { lines += describe(clip, in: project, cells) }
         return lines.joined(separator: "\n")
     }
 
-    private func describe(_ clip: Clip, in project: Project, limit: Int) -> [String] {
+    private static func describe(_ grid: Montage.Grid) -> String {
+        let places = zip(grid.edges, grid.edges.dropFirst()).enumerated().map { index, edge in
+            "\(index + 1): \(time(seconds(edge.0))) \(time(seconds(edge.1 - edge.0)))"
+        }
+        var text = "Сетка склеек, мест \(grid.count), вся длина \(time(seconds(grid.length))) с. Место: начало и длина, секунды. " + places.joined(separator: "; ")
+        if grid.sampled > 0 {
+            let end = time(seconds(grid.edges[grid.sampled]))
+            text += ". Образец от пользователя: места 1–\(grid.sampled), до \(end) с, " + (grid.same ? "песня и склейки те же" : "длина кадров как в нём")
+        }
+        return text
+    }
+
+    /// Куски, из которых Claude выбирает, по порядку номеров. Много похожих только мешают: у каждого файла берём лучшие, у файлов с речью — несколько.
+    func choice(_ project: Project) -> [Sheet.Cell] {
+        let known = numbers()
+        var lists = project.footageClips.map { clip -> [Sheet.Cell] in
+            guard let footage = footage[clip.fileName] else { return [] }
+            let found = pieces(clip, in: project).map { index, piece -> Sheet.Cell in
+                let peak = footage.feelings(piece.from, piece.to).first { $0.peak >= piece.from && $0.peak < piece.to }?.peak
+                var plain = piece
+                plain.print = nil   // приметы нужны только сравнению мест
+                let time = clamp(peak ?? piece.best ?? (piece.from + piece.to) / 2, piece.from, piece.to)
+                plain.focus = footage.focus(max(piece.from, time - 0.5), min(piece.to, time + 0.5)) ?? piece.focus
+                let place = index.flatMap { index in known[clip.fileName].flatMap { $0.indices.contains(index) ? $0[index] : nil } }
+                return Sheet.Cell(file: clip.fileName, piece: plain, time: time, place: place)
+            }
+            // Кадры с эмоцией не пропадают из-за того, что рядом есть картинка ровнее.
+            func rank(_ cell: Sheet.Cell) -> Double {
+                let felt = footage.feelings(cell.piece.from, cell.piece.to).contains { $0.peak >= cell.piece.from && $0.peak < cell.piece.to }
+                return cell.piece.quality + (felt ? 1 : 0)
+            }
+            let best = found.sorted { rank($0) > rank($1) }
+            // В разговорном видео важны фразы, хватит нескольких кадров. Случайное слово за кадром его таким не делает.
+            let kept = project.kept(clip.fileName)
+            let whole = kept.reduce(0) { $0 + seconds($1.upperBound - $1.lowerBound) }
+            let said = words(clip.fileName).filter { word in kept.contains { $0.contains(ticks(word.start + word.duration / 2)) } }.reduce(0) { $0 + $1.duration }
+            return said < 0.15 * whole ? best : Array(best.prefix(4))
+        }
+        // По одному из каждого файла, пока есть место на листах: длинное видео не вытесняет короткие.
+        var taken = lists.map { _ in 0 }, total = 0, grew = true
+        while grew, total < Sheet.limit {
+            grew = false
+            for index in lists.indices where taken[index] < lists[index].count && total < Sheet.limit {
+                taken[index] += 1
+                total += 1
+                grew = true
+            }
+        }
+        for index in lists.indices { lists[index] = lists[index].prefix(taken[index]).sorted { $0.piece.from < $1.piece.from } }
+        return lists.flatMap { $0 }
+    }
+
+    /// Номера мест по кускам. Пока места не сравнивали, у каждого плана своё.
+    func numbers() -> [String: [Int]] {
+        if !places.isEmpty, footage.allSatisfy({ places[$0.key]?.count == $0.value.pieces.count }) { return places }
+        var result: [String: [Int]] = [:]
+        var next = 0
+        for file in footage.keys.sorted() {
+            var known: [Int: Int] = [:]
+            for piece in footage[file]?.pieces ?? [] {
+                if known[piece.shot] == nil {
+                    known[piece.shot] = next
+                    next += 1
+                }
+                result[file, default: []].append(known[piece.shot] ?? 0)
+            }
+        }
+        return result
+    }
+
+    /// С какого места снята эта секунда файла.
+    func place(_ file: String, at time: Double, _ numbers: [String: [Int]]) -> Int? {
+        guard let pieces = footage[file]?.pieces, let list = numbers[file], list.count == pieces.count else { return nil }
+        func distance(_ piece: Piece) -> Double { max(0, piece.from - time, time - piece.to) }
+        return pieces.indices.min { distance(pieces[$0]) < distance(pieces[$1]) }.map { list[$0] }
+    }
+
+    /// Куски оставленных пользователем частей. Номер — место куска в разборе.
+    private func pieces(_ clip: Clip, in project: Project) -> [(index: Int?, piece: Piece)] {
+        guard let footage = footage[clip.fileName] else { return [] }
+        var result: [(index: Int?, piece: Piece)] = []
+        for part in project.kept(clip.fileName).map({ Span(from: seconds($0.lowerBound), to: seconds($0.upperBound)) }) {
+            let before = result.count
+            for (index, piece) in footage.pieces.enumerated() where piece.from < part.to - 0.3 && piece.to > part.from + 0.3 {
+                var shown = piece
+                shown.from = max(piece.from, part.from)
+                shown.to = min(piece.to, part.to)
+                result.append((index, shown))
+            }
+            // Оставленный пользователем кусок виден всегда, даже если камера в нём не успокоилась.
+            if result.count == before, footage.takes != nil {
+                result.append((nil, Piece(from: part.from, to: part.to, shot: 0, blurred: false, light: 0.5, pan: 0, camera: "камера не успокоилась", rough: true)))
+            }
+        }
+        return result
+    }
+
+    private func describe(_ clip: Clip, in project: Project, _ cells: [Sheet.Cell]) -> [String] {
         let from = seconds(clip.inPoint), to = seconds(clip.outPoint)
         let name = EditorCommands.tag(file: clip.fileName)
         guard let footage = footage[clip.fileName] else { return ["\(name): \(Self.range(from, to)) с, не разобран"] }
@@ -625,27 +798,9 @@ extension Library {
             head.append("не распознано " + missed.map { Self.range($0.from, $0.to) }.joined(separator: ", "))
         }
         var lines = ["\(name): " + head.joined(separator: ", ")]
-        // Куски на границе вырезанного места показываем только оставленной частью.
-        var inside: [Piece] = []
-        for part in kept {
-            let before = inside.count
-            for piece in footage.pieces where piece.from < part.to - 0.3 && piece.to > part.from + 0.3 {
-                var shown = piece
-                shown.from = max(piece.from, part.from)
-                shown.to = min(piece.to, part.to)
-                inside.append(shown)
-            }
-            // Оставленный пользователем кусок виден всегда, даже если камера в нём не успокоилась.
-            if inside.count == before, footage.takes != nil {
-                inside.append(Piece(from: part.from, to: part.to, shot: 0, blurred: false, light: 0.5, pan: 0, camera: "камера не успокоилась", rough: true))
-            }
+        for (index, cell) in cells.enumerated() where cell.file == clip.fileName {
+            lines.append("  №\(index + 1) " + Self.describe(cell, footage.feelings(cell.piece.from, cell.piece.to)))
         }
-        // Кадры с эмоцией не пропадают из-за того, что рядом есть картинка ровнее.
-        func rank(_ piece: Piece) -> Double {
-            piece.quality + (footage.feelings(piece.from, piece.to).contains { $0.peak >= piece.from && $0.peak < piece.to } ? 1 : 0)
-        }
-        let best = inside.sorted { rank($0) > rank($1) }.prefix(words.isEmpty ? limit : 4).sorted { $0.from < $1.from }
-        for piece in best { lines.append("  кадр " + Self.describe(piece, footage.feelings(piece.from, piece.to))) }
         let feelings = kept.flatMap { footage.feelings($0.from, $0.to) }
         if !feelings.isEmpty {
             lines.append("  эмоции: " + feelings.prefix(12).map { "\($0.name) \(Self.range($0.from, $0.to)), пик \(Self.time($0.peak))" }.joined(separator: "; "))
@@ -676,13 +831,15 @@ extension Library {
         feelings.sorted { $0.strength > $1.strength }.prefix(3).map { "\($0.name), пик \(time($0.peak))" }
     }
 
-    private static func describe(_ piece: Piece, _ feelings: [Feeling]) -> String {
-        var parts = [piece.camera].compactMap { $0 }
+    private static func describe(_ cell: Sheet.Cell, _ feelings: [Feeling]) -> String {
+        let piece = cell.piece
+        var parts = [cell.place.map { "место \($0 + 1)" }, piece.camera].compactMap { $0 }
         if piece.faces > 1 { parts.append("лиц \(piece.faces)") } else if piece.faceHeight > 0 {
             parts.append(piece.faceHeight > 0.3 ? "лицо крупно" : piece.faceHeight > 0.12 ? "человек по пояс" : "человек вдали")
         }
         parts += signs(feelings)
         if piece.camera == nil, let shake = piece.shake { parts.append(shake > 0.2 ? "камера трясётся" : piece.pan > 0.1 ? "камера движется" : "камера спокойная") }
+        if let life = piece.life { if life < 0.06 { parts.append("почти неподвижно") } else if life > 0.35 { parts.append("много движения") } }
         if piece.blurred { parts.append("размыто") }
         parts.append(String(format: "качество %.1f", piece.quality))
         parts += piece.labels

@@ -50,8 +50,10 @@ struct GeminiClient {
                 }
                 continue
             }
-            let texts = blocks.filter { $0["type"] as? String == "text" }
-            if !texts.isEmpty { steps.append(["type": "user_input", "content": texts]) }
+            let said = blocks.filter { $0["type"] as? String == "text" || $0["type"] as? String == "image" }.compactMap { block -> [String: Any]? in
+                block["type"] as? String == "image" ? image(block) : block
+            }
+            if !said.isEmpty { steps.append(["type": "user_input", "content": said]) }
             for block in blocks where block["type"] as? String == "tool_result" {
                 let id = block["tool_use_id"] as? String ?? ""
                 var step: [String: Any] = ["type": "function_result", "call_id": id, "name": names[id] ?? "",
@@ -65,10 +67,12 @@ struct GeminiClient {
 
     private static func result(_ content: Any?) -> [[String: Any]] {
         guard let blocks = content as? [[String: Any]] else { return [["type": "text", "text": content as? String ?? ""]] }
-        return blocks.compactMap { block in
-            guard let source = block["source"] as? [String: Any], let data = source["data"], let type = source["media_type"] else { return nil }
-            return ["type": "image", "mime_type": type, "data": data]
-        }
+        return blocks.compactMap(image)
+    }
+
+    private static func image(_ block: [String: Any]) -> [String: Any]? {
+        guard let source = block["source"] as? [String: Any], let data = source["data"], let type = source["media_type"] else { return nil }
+        return ["type": "image", "mime_type": type, "data": data]
     }
 
     static func tool(_ tool: [String: Any]) -> [String: Any] {

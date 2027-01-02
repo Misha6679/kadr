@@ -17,15 +17,20 @@ struct TrackArea: View {
     let player: PlayerModel          // без наблюдения: дорожки не перерисовываются на каждом кадре
     @Binding var selection: EditSelection?
     var videoOnly = false
+    /// Сколько места отвела страница: от этого зависит, нужно ли листать дорожки вверх и вниз.
+    var height: CGFloat = 52
     /// Нажатие на пустую дорожку.
     var add: (Lane) -> Void = { _ in }
 
     @State private var scale: Double = 40   // точек на секунду
     @State private var pinchBase: Double?
     @State private var dragBase: Int64?
+    @GestureState private var touching = false
 
     private let row: CGFloat = 30
     private let videoRow: CGFloat = 48
+    private let rulerRow: CGFloat = 38   // по ней водят пальцем: ниже в неё трудно попасть
+    private let gap: CGFloat = 4
     private let shortest = ticksPerSecond / 5
 
     private var project: Project { store.project }
@@ -33,7 +38,8 @@ struct TrackArea: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView(videoOnly ? .horizontal : [.horizontal, .vertical], showsIndicators: false) {
+            // Вбок едет всё вместе, вверх и вниз — только дорожки под линейкой. Одна лента на обе стороны ехала бы наискосок.
+            ScrollView(.horizontal, showsIndicators: false) {
                 ZStack(alignment: .topLeading) {
                     if videoOnly {
                         VStack(alignment: .leading, spacing: 0) {
@@ -41,18 +47,17 @@ struct TrackArea: View {
                             videoTrack
                         }
                     } else {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: gap) {
                             ruler
-                            if project.overlays.isEmpty { emptyLane(.overlay, "Видео поверх видео", "pip") } else { overlayTrack }
-                            videoTrack
-                            if project.texts.isEmpty { emptyLane(.text, "Текст", "textformat") } else { textTrack }
-                            if project.music.isEmpty { emptyLane(.music, "Музыка", "music.note") } else { musicTrack }
+                            ScrollView(.vertical, showsIndicators: false) { lanes }
+                                .scrollDisabled(lanesHeight <= height - rulerRow - gap)
                         }
                     }
-                    Playhead(player: player, scale: scale)
+                    Playhead(player: player, scale: scale, knob: !videoOnly)
                 }
                 .frame(width: width, alignment: .topLeading)
             }
+            .contentMargins(.horizontal, videoOnly ? 0 : 8, for: .scrollContent)   // в начале ролика головка курсора видна целиком
             .onReceive(player.$time.throttle(for: .seconds(0.3), scheduler: RunLoop.main, latest: true)) { time in
                 if player.isPlaying {
                     proxy.scrollTo("second\(Int(seconds(time)))", anchor: UnitPoint(x: 0.5, y: 0))
@@ -67,6 +72,29 @@ struct TrackArea: View {
                 }
                 .onEnded { _ in pinchBase = nil }
         )
+        // Система может прервать жест без onEnded, например вторым пальцем: курсор бы замер, а следующая правка началась бы не оттуда.
+        .onChange(of: touching) { _, active in
+            guard !active else { return }
+            dragBase = nil
+            player.setScrubbing(false)
+        }
+    }
+
+    private var lanes: some View {
+        VStack(alignment: .leading, spacing: gap) {
+            if project.overlays.isEmpty { emptyLane(.overlay, "Видео поверх видео", "pip") } else { overlayTrack }
+            videoTrack
+            if project.texts.isEmpty { emptyLane(.text, "Текст", "textformat") } else { textTrack }
+            if project.music.isEmpty { emptyLane(.music, "Музыка", "music.note") } else { musicTrack }
+        }
+        .padding(.vertical, 2)   // иначе срезалась бы рамка выбранного клипа
+    }
+
+    private var lanesHeight: CGFloat {
+        func rows(_ ranges: [(start: Int64, end: Int64)]) -> Int { (assignLanes(ranges).max() ?? 0) + 1 }
+        let count = rows(project.overlays.map { ($0.start, $0.end) }) + rows(project.texts.map { ($0.start, $0.end) })
+            + rows(project.music.map { ($0.start, $0.end) })
+        return CGFloat(count) * (row + 2) + videoRow + 2 + 3 * gap + 4
     }
 
     /// Пустая дорожка — кнопка, а не просто место.
@@ -81,7 +109,7 @@ struct TrackArea: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 8)
-            .frame(width: width, height: row)
+            .frame(width: width, height: row + 2)
             .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
@@ -107,23 +135,33 @@ struct TrackArea: View {
         return HStack(spacing: 0) {
             ForEach(0..<count, id: \.self) { second in
                 Text(second % step == 0 ? "\(second)" : "")
-                    .font(.system(size: 10).monospacedDigit())
+                    .font(.system(size: 14, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize()
-                    .frame(width: CGFloat(scale), height: 20, alignment: .leading)
-                    .overlay(alignment: .bottomLeading) { Color.gray.frame(width: 1, height: 6) }
+                    .padding(.leading, 4)
+                    .padding(.bottom, 8)
+                    .frame(width: CGFloat(scale), height: rulerRow, alignment: .leading)
+                    .overlay(alignment: .bottomLeading) { Color.gray.frame(width: 1.5, height: 12) }
+                    .overlay(alignment: .bottomLeading) {
+                        if scale >= 36 { Color.gray.opacity(0.6).frame(width: 1, height: 6).offset(x: CGFloat(scale) / 2) }
+                    }
                     .id("second\(second)")
             }
         }
+        .frame(width: width, alignment: .leading)
+        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
+                .updating($touching) { _, active, _ in active = true }
                 .onChanged { value in
                     player.setScrubbing(true)
                     player.seek(clamp(ticks(Double(value.location.x) / scale), 0, project.duration))
                 }
                 .onEnded { _ in player.setScrubbing(false) }
         )
+        .accessibilityElement()
+        .accessibilityLabel("Линейка времени")
         .accessibilityIdentifier("ruler")
     }
 
@@ -153,7 +191,8 @@ struct TrackArea: View {
         let starts = project.starts
         return lane(count: 1, height: videoRow) {
             ForEach(Array(project.clips.enumerated()), id: \.element.id) { index, clip in
-                clipBlock(clip).offset(x: x(starts[index]))
+                // Выбранный сверху: у короткого клипа соседний закрыл бы ручку обрезки.
+                clipBlock(clip).offset(x: x(starts[index])).zIndex(selection == .clip(clip.id) ? 1 : 0)
             }
             ForEach(Array(project.clips.enumerated()), id: \.element.id) { index, _ in
                 if project.transitionLength(at: index) > 0 {
@@ -163,6 +202,7 @@ struct TrackArea: View {
                         .background(.black.opacity(0.7), in: Circle())
                         .offset(x: x(starts[index]), y: 14)
                         .allowsHitTesting(false)
+                        .zIndex(2)
                 }
             }
         }
@@ -207,7 +247,7 @@ struct TrackArea: View {
             }, including: selected ? .all : .subviews)
             .overlay(alignment: .leading) {
                 if selected {
-                    handle(from: item.start) { value in
+                    handle(from: item.start, tile: length(item.duration)) { value in
                         store.updateText(item.id) {
                             let end = $0.end
                             $0.start = clamp(value, 0, end - shortest)
@@ -218,7 +258,7 @@ struct TrackArea: View {
             }
             .overlay(alignment: .trailing) {
                 if selected {
-                    handle(from: item.end) { value in
+                    handle(from: item.end, tile: length(item.duration)) { value in
                         store.updateText(item.id) { $0.duration = max(shortest, value - $0.start) }
                     }
                 }
@@ -235,7 +275,7 @@ struct TrackArea: View {
             }, including: selected ? .all : .subviews)
             .overlay(alignment: .leading) {
                 if selected {
-                    handle(from: item.start) { value in
+                    handle(from: item.start, tile: length(item.duration)) { value in
                         store.updateMusic(item.id) {
                             // Начало не раньше начала файла и не раньше нуля.
                             let earliest = max(0, $0.start - $0.inPoint)
@@ -248,7 +288,7 @@ struct TrackArea: View {
             }
             .overlay(alignment: .trailing) {
                 if selected {
-                    handle(from: item.end) { value in
+                    handle(from: item.end, tile: length(item.duration)) { value in
                         store.updateMusic(item.id) {
                             $0.outPoint = clamp($0.inPoint + value - $0.start, $0.inPoint + shortest, $0.sourceDuration)
                         }
@@ -268,14 +308,14 @@ struct TrackArea: View {
             }, including: selected ? .all : .subviews)
             .overlay(alignment: .leading) {
                 if selected {
-                    handle(from: item.start) { value in
+                    handle(from: item.start, tile: length(item.clip.duration)) { value in
                         store.updateOverlay(item.id) { $0.trimStart(to: value) }
                     }
                 }
             }
             .overlay(alignment: .trailing) {
                 if selected {
-                    handle(from: item.end) { value in
+                    handle(from: item.end, tile: length(item.clip.duration)) { value in
                         store.updateOverlay(item.id) { $0.trimEnd(to: value) }
                     }
                 }
@@ -300,7 +340,7 @@ struct TrackArea: View {
             }
             .overlay(alignment: .leading) {
                 if selected {
-                    handle(from: Int64(clip.played(at: clip.inPoint)), height: videoRow, ended: { showEdge(clip.id, start: true) }) { value in
+                    handle(from: Int64(clip.played(at: clip.inPoint)), tile: length(clip.duration), height: videoRow, ended: { showEdge(clip.id, start: true) }) { value in
                         store.update(clip.id) {
                             $0.inPoint = clamp($0.source(played: Double(value)), 0, $0.outPoint - ProjectStore.minClip)
                         }
@@ -310,7 +350,7 @@ struct TrackArea: View {
             }
             .overlay(alignment: .trailing) {
                 if selected {
-                    handle(from: Int64(clip.played(at: clip.outPoint)), height: videoRow, ended: { showEdge(clip.id, start: false) }) { value in
+                    handle(from: Int64(clip.played(at: clip.outPoint)), tile: length(clip.duration), height: videoRow, ended: { showEdge(clip.id, start: false) }) { value in
                         store.update(clip.id) {
                             $0.outPoint = clamp($0.source(played: Double(value)), $0.inPoint + ProjectStore.minClip, $0.sourceDuration)
                         }
@@ -338,12 +378,13 @@ struct TrackArea: View {
             .contentShape(Rectangle())
     }
 
-    private func handle(from base: Int64, height: CGFloat? = nil, ended: @escaping () -> Void = {},
+    /// tile — ширина самого элемента: у короткого две ручки по 20 точек легли бы друг на друга, и начало было бы не обрезать.
+    private func handle(from base: Int64, tile: CGFloat, height: CGFloat? = nil, ended: @escaping () -> Void = {},
                         _ apply: @escaping (Int64) -> Void) -> some View {
         Capsule()
             .fill(.yellow)
-            .frame(width: 5, height: (height ?? row) - 12)
-            .frame(width: 20, height: height ?? row)
+            .frame(width: min(5, tile / 4), height: (height ?? row) - 12)
+            .frame(width: min(20, tile / 2), height: height ?? row)
             .contentShape(Rectangle())
             .highPriorityGesture(drag(from: base, ended: ended, apply))
             .accessibilityElement()
@@ -352,6 +393,7 @@ struct TrackArea: View {
 
     private func drag(from base: Int64, ended: @escaping () -> Void = {}, _ apply: @escaping (Int64) -> Void) -> some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .updating($touching) { _, active, _ in active = true }
             .onChanged { value in
                 if dragBase == nil {
                     store.checkpoint()
@@ -373,12 +415,17 @@ struct TrackArea: View {
 private struct Playhead: View {
     @ObservedObject var player: PlayerModel
     let scale: Double
+    /// Головка на линейке: видно, за что вести.
+    let knob: Bool
 
     var body: some View {
         Rectangle()
             .fill(.red)
             .frame(width: 2)
             .frame(maxHeight: .infinity)
+            .overlay(alignment: .top) {
+                if knob { RoundedRectangle(cornerRadius: 4).fill(.red).frame(width: 12, height: 16) }
+            }
             .offset(x: CGFloat(seconds(player.time) * scale) - 1)
             .allowsHitTesting(false)
     }

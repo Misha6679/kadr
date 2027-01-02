@@ -22,6 +22,25 @@ final class EditUITests: XCTestCase {
         let canvas = app.descendants(matching: .any).matching(identifier: "canvas").firstMatch
         let size = canvas.frame.size
 
+        // Все дорожки помещаются: вверх и вниз лента не ездит, даже если вести по ней наискосок.
+        let ruler = app.descendants(matching: .any).matching(identifier: "ruler").firstMatch
+        let level = clips.firstMatch.frame.minY, line = ruler.frame.minY
+        let middle = clips.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for shift in [CGVector(dx: 0, dy: -60), CGVector(dx: -30, dy: 60)] {
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(shift), withVelocity: .default, thenHoldForDuration: 0.3)
+            XCTAssertEqual(clips.firstMatch.frame.minY, level, accuracy: 1, "дорожки стоят на месте")
+            XCTAssertEqual(ruler.frame.minY, line, accuracy: 1, "линейка стоит на месте")
+        }
+        XCTAssertGreaterThanOrEqual(ruler.frame.height, 36, "по линейке легко попасть")
+        // Палец на линейке ведёт курсор.
+        let clock = app.staticTexts.matching(NSPredicate(format: "label MATCHES '0:0[0-9][.,][0-9]'")).firstMatch
+        let before = clock.label
+        retry("курсор едет за пальцем") {
+            ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)))
+        } until: { clock.label != before }
+        shot("7b-ruler")
+
         /// Поднимает панель инструмента и ждёт её.
         func open(_ tool: String) {
             let close = app.buttons["Закрыть панель"]
@@ -118,11 +137,11 @@ final class EditUITests: XCTestCase {
         undo.tap()
         eventually("щипок отменяется одним нажатием") { scale.value as? String == zoom }
 
-        let before = right.value as? String
+        let shift = right.value as? String
         retry("наложение двигается пальцем по кадру") {
             canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
                 .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.6)))
-        } until: { right.value as? String != before }
+        } until: { right.value as? String != shift }
         sleep(1)
         shot("16-overlay-moved")
         closePanel()

@@ -58,7 +58,7 @@ struct EditView: View {
     private var project: Project { store.project }
 
     /// Высота низа экрана: дорожки, отступ и ряд кнопок. Панель занимает ровно его, поэтому видео не меняет размер.
-    private static let tracks: CGFloat = 184
+    private static let tracks: CGFloat = 206
     private static let bar: CGFloat = 54
 
     var body: some View {
@@ -68,7 +68,7 @@ struct EditView: View {
             transport
             ZStack(alignment: .bottom) {
                 VStack(spacing: 8) {
-                    TrackArea(player: player, selection: $selection, add: add).frame(height: Self.tracks)
+                    TrackArea(player: player, selection: $selection, height: Self.tracks, add: add).frame(height: Self.tracks)
                     toolbar.frame(height: Self.bar)
                 }
                 if let tool, tools.contains(tool) {
@@ -228,28 +228,34 @@ struct EditView: View {
     }
 
     private var transport: some View {
-        HStack {
-            Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+        HStack(spacing: 0) {
+            Button { store.undo() } label: { key("arrow.uturn.backward") }
                 .disabled(!store.canUndo)
                 .accessibilityLabel("Отменить")
             Spacer()
-            Text(timeLabel(player.time)).font(.caption.monospacedDigit())
-            Button { player.togglePlay(duration: project.duration) } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-            }
-            .disabled(project.clips.isEmpty)
-            .accessibilityLabel(player.isPlaying ? "Пауза" : "Играть")
-            Text(timeLabel(project.duration)).font(.caption.monospacedDigit())
+            time(player.time)
+            Button { player.togglePlay(duration: project.duration) } label: { key(player.isPlaying ? "pause.fill" : "play.fill") }
+                .disabled(project.clips.isEmpty)
+                .accessibilityLabel(player.isPlaying ? "Пауза" : "Играть")
+            time(project.duration)
             Spacer()
-            Button { split() } label: { Image(systemName: "scissors") }
+            Button { split() } label: { key("scissors") }
                 .disabled(project.clips.isEmpty)
                 .accessibilityLabel("Разрезать")
-            Button(role: .destructive) { deleteSelection() } label: { Image(systemName: "trash") }
+            Button(role: .destructive) { deleteSelection() } label: { key("trash") }
                 .disabled(selection == nil)
                 .accessibilityLabel("Удалить")
-                .padding(.leading, 12)
         }
-        .font(.title3)
+        .font(.callout)
+    }
+
+    private func key(_ icon: String) -> some View {
+        Image(systemName: icon).frame(width: 44, height: 28).contentShape(Rectangle())
+    }
+
+    /// Мелко: главное здесь линейка под ним, по ней водят пальцем.
+    private func time(_ value: Int64) -> some View {
+        Text(timeLabel(value)).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
     }
 
     /// Режется выбранное наложение, без него — основная дорожка.

@@ -339,6 +339,193 @@ final class MontageTests: XCTestCase {
         XCTAssertNil(Library().describe(start), "без разбора раздела нет")
     }
 
+    // MARK: - Под музыку
+
+    /// Шесть видео по 6 секунд: a и b сняты с одного места, остальные — с разных.
+    private func reel(music length: Double = 8) -> (Project, Library) {
+        let files = ["a", "b", "c", "d", "e", "f"]
+        var project = Project()
+        project.clips = files.map { Clip(fileName: $0, sourceDuration: 3600, inPoint: 0, outPoint: 3600) }
+        project.music = [MusicItem(fileName: "song", title: "Песня", sourceDuration: ticks(length), start: 600, outPoint: 1200)]
+        var library = Library()
+        for (index, file) in files.enumerated() {
+            var footage = Footage(covered: Span(from: 0, to: 6), first: 0, width: 1080, height: 1920)
+            footage.listened = true
+            footage.takes = [Take(from: 1, to: 5, kind: .move, x: 0.1)]
+            footage.pieces = [Piece(from: 1, to: 3, shot: 0, blurred: false, light: 0.5, pan: 0.1, shake: 0, best: 2, life: 0.5),
+                              Piece(from: 3, to: 5, shot: 0, blurred: false, light: 0.5, pan: 0.1, shake: 0, best: 4, life: 0.5)]
+            library.footage[file] = footage
+            library.places[file] = [max(0, index - 1), max(0, index - 1)]
+        }
+        // Ровный ритм 120 ударов в минуту, каждый второй сильнее.
+        let hits = stride(from: 0.5, to: length, by: 0.5).enumerated().map { Hit(time: $1, power: $0 % 2 == 0 ? 0.6 : 1) }
+        library.tunes["song"] = Tune(length: length, rhythm: Rhythm(bpm: 120, beats: hits.map(\.time), confidence: 1), hits: hits)
+        library.cells = library.choice(project)
+        return (project, library)
+    }
+
+    func testSpread() {
+        XCTAssertEqual(Montage.spread([1, 2, 3]), [0, 1, 2], "менять нечего")
+        XCTAssertEqual(Montage.spread([1, 1, 2, 3, 4]), [0, 2, 1, 3, 4], "вперёд переносится ближайший другой")
+        XCTAssertEqual(Montage.spread([1, 2, 3, 1, 1]), [0, 1, 4, 2, 3], "дальше других мест нет: кадр уходит назад")
+        XCTAssertEqual(Montage.spread([1, 1, 1]), [0, 1, 2], "других мест нет")
+        XCTAssertEqual(Montage.spread([nil, nil, nil]), [0, 1, 2], "место не известно")
+        for places in [[1, 1, 2, 2, 3, 3, 1, 1], [5, 5, 5, 1, 2, 3], [1, 2, 2, 2, 3, 4, 1]] {
+            let order = Montage.spread(places)
+            XCTAssertEqual(order.sorted(), Array(places.indices), "каждый кадр один раз")
+            let result = order.map { places[$0] }
+            XCTAssertFalse(zip(result, result.dropFirst()).contains { $0 == $1 }, "\(places) -> \(result)")
+        }
+    }
+
+    func testGridMontage() throws {
+        let (project, library) = reel()
+        let grid = try XCTUnwrap(Montage.grid(project, library))
+        XCTAssertEqual(grid.edges.first, 0)
+        XCTAssertEqual(seconds(grid.length), 8, accuracy: 0.05, "песня целиком, а не до прежнего конца")
+        XCTAssertGreaterThan(grid.count, 8, "кадр меняется чаще раза в секунду: \(grid.edges)")
+        XCTAssertTrue(grid.edges.allSatisfy { $0 % 20 == 0 }, "границы на кадрах")
+        XCTAssertEqual(library.cells.count, 12)
+
+        // Кадры с листа: первые два сняты с одного места.
+        var draft = project
+        let list: [[String: Any]] = [["frame": 1, "text": "Лето"], ["frame": 3], ["frame": 5, "slots": 2], ["frame": 7], ["frame": 99], ["frame": "9"], ["frame": 11]]
+        let outcome = try EditorCommands.run("build_montage", ["segments": list, "grid": true], on: &draft, library: library)
+        XCTAssertEqual(draft.clips.map(\.fileName), ["a", "c", "b", "d", "e", "f"], outcome.note)
+        XCTAssertTrue(outcome.note.contains("непонятных кусков пропущено: 1"), outcome.note)
+        let starts = draft.starts
+        for (index, clip) in draft.clips.enumerated() {
+            XCTAssertTrue(grid.edges.contains(starts[index]), "склейка на ударе: \(starts)")
+            XCTAssertEqual(clip.volume, 0)
+            XCTAssertGreaterThanOrEqual(clip.inPoint, 600, "камера ещё не готова")
+            XCTAssertLessThanOrEqual(clip.outPoint, 3000)
+            XCTAssertTrue(clip.inPoint <= 1200 && clip.outPoint >= 1200, "выбранный кадр попал в ролик: \(clip.inPoint)-\(clip.outPoint)")
+        }
+        XCTAssertEqual(draft.clips[1].duration, grid.edges[3] - grid.edges[1], "два места подряд")
+        XCTAssertEqual(draft.duration, grid.edges[7])
+        XCTAssertEqual([draft.music[0].start, draft.music[0].end], [0, draft.duration], "музыка начинается и кончается вместе с роликом")
+        XCTAssertEqual(draft.texts.map(\.start), [0])
+
+        // Про сетку Claude промолчал: музыка всё равно важнее. Один и тот же кадр дважды не показываем.
+        draft = project
+        _ = try EditorCommands.run("build_montage", ["segments": [["frame": 1], ["frame": 5], ["frame": 1]]], on: &draft, library: library)
+        XCTAssertEqual(draft.clips.map(\.fileName), ["a", "c", "a"])
+        XCTAssertFalse((draft.clips[0].inPoint..<draft.clips[0].outPoint).overlaps(draft.clips[2].inPoint..<draft.clips[2].outPoint))
+        // Кусков больше, чем мест: ролик не длиннее песни.
+        draft = project
+        _ = try EditorCommands.run("build_montage", ["segments": (0..<60).map { ["frame": $0 % 12 + 1] }, "grid": true], on: &draft, library: library)
+        XCTAssertLessThanOrEqual(draft.duration, grid.length)
+        // С длиной вместо сетки кусок собирается по-старому.
+        draft = project
+        _ = try EditorCommands.run("build_montage", ["segments": [["frame": 1, "seconds": 2], ["frame": 5, "seconds": 2]]], on: &draft, library: library)
+        XCTAssertEqual(draft.clips.map(\.fileName), ["a", "c"])
+        XCTAssertEqual(seconds(draft.duration), 4, accuracy: 0.7)
+
+        // Переход на длинных местах: середина остаётся на ударе.
+        draft = project
+        let soft: [[String: Any]] = [["frame": 1, "slots": 3], ["frame": 5, "slots": 3, "transition": "dissolve"]]
+        _ = try EditorCommands.run("build_montage", ["segments": soft, "grid": true], on: &draft, library: library)
+        XCTAssertEqual(draft.transitionLength(at: 1), 120)
+        XCTAssertEqual(draft.starts[1] + 60, grid.edges[3])
+        XCTAssertEqual(draft.duration, grid.edges[6])
+    }
+
+    /// Немой ролик не длиннее песни и без сетки; образец задаёт длину кадров.
+    func testMusicEndAndSample() throws {
+        var (project, library) = reel()
+        project.music[0].start = 0
+        project.music[0].sourceDuration = ticks(5)
+        let long = ["a", "c", "d", "e"].map { Montage.Segment(file: $0, from: 1, to: 3) }
+        let built = try Montage.build(long, in: project, library)
+        XCTAssertLessThanOrEqual(built.project.duration, 3000 + 1, built.note)
+        XCTAssertTrue(built.note.contains("конец подрезан по музыке"), built.note)
+
+        project.template = Template(length: 4, cuts: [1, 1.5, 2, 3])
+        let grid = try XCTUnwrap(Montage.grid(project, library))
+        XCTAssertEqual(grid.sampled, 5, "\(grid)")
+        XCTAssertFalse(grid.same)
+        XCTAssertEqual(grid.edges.prefix(6).map(seconds), [0, 1, 1.5, 2, 3, 4], "удары стоят там же, где склейки образца")
+        XCTAssertTrue(try XCTUnwrap(library.describe(project)).contains("Образец от пользователя: места 1–5, до 4.00 с"))
+        let saved = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(saved, project, "образец сохраняется вместе с проектом")
+        // Песни нет: остаётся длина кадров образца. Нет и его — нет и сетки.
+        project.music = []
+        XCTAssertEqual(Montage.grid(project, library)?.edges.map(seconds), [0, 1, 1.5, 2, 3, 4])
+        project.template = nil
+        XCTAssertNil(Montage.grid(project, library))
+    }
+
+    /// Фразы в сетку не режутся, длинное место дозаполняется, вторая песня не перекрывается.
+    func testGridLimits() throws {
+        var (project, library) = reel()
+        // Claude взял фразу из файла с речью и добавил кадр без длины.
+        library.footage["a"]?.hasSound = true
+        library.footage["a"]?.speech["ru-RU"] = Footage.Heard(words: [.init("Смотрите", 2, 0.5), .init("сюда", 2.5, 0.5)], until: 6, done: true)
+        var draft = project
+        let talk: [[String: Any]] = [["source": "fa", "from": 1.5, "to": 3.5], ["frame": 5]]
+        _ = try EditorCommands.run("build_montage", ["segments": talk, "grid": true], on: &draft, library: library)
+        XCTAssertEqual(draft.clips[0].volume, 1, "речь слышна")
+        XCTAssertGreaterThan(seconds(draft.clips[0].duration), 1, "фраза целиком")
+
+        // Место длиннее любого кадра: его закрывают два, остальные не теряются.
+        let long = Montage.Grid(edges: [0, 300, 2100, 2400, 2700])
+        var tight = library
+        for file in tight.footage.keys {
+            tight.footage[file]?.takes = [Take(from: 1.5, to: 2.9, kind: .still)]
+            tight.footage[file]?.hasSound = false
+        }
+        let picks = ["a", "c", "d", "e", "f"].map { name -> Montage.Segment in
+            var piece = Montage.Segment(file: name, from: 1, to: 3)
+            piece.moment = 2
+            return piece
+        }
+        let filled = try Montage.build(picks, grid: long, in: project, tight)
+        XCTAssertEqual(filled.project.clips.count, 5, filled.note)
+        XCTAssertEqual(filled.project.duration, 2700, filled.note)
+
+        // Вторая песня начинается на третьей секунде: первая на неё не заходит.
+        project.music[0].start = 0
+        var second = project.music[0]
+        second.id = UUID()
+        second.start = 1800
+        project.music.append(second)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(Montage.grid(project, library)).length, 1800)
+        // Короткий звук перед песней — не песня.
+        project.music = [MusicItem(fileName: "boom", title: "Удар", sourceDuration: 900, start: 0, outPoint: 900), project.music[0]]
+        project.music[1].start = 300
+        XCTAssertGreaterThan(try XCTUnwrap(Montage.grid(project, library)).length, 4000)
+    }
+
+    /// Номера кадров не меняются от того, что автомонтаж переставил клипы.
+    func testFrameNumbersStay() throws {
+        let (project, library) = reel()
+        var draft = project
+        _ = try EditorCommands.run("build_montage", ["segments": [["frame": 11], ["frame": 7], ["frame": 2]], "grid": true], on: &draft, library: library)
+        XCTAssertNotEqual(draft.clips.map(\.fileName), ["a", "d", "f"])
+        XCTAssertEqual(library.choice(draft), library.cells)
+        _ = try EditorCommands.run("build_montage", ["segments": [["frame": 3], ["frame": 9]], "grid": true], on: &draft, library: library)
+        XCTAssertEqual(library.choice(draft), library.cells)
+        // Много кусков: на листы попадает ограниченное число, из каждого файла поровну.
+        var crowd = library
+        for file in crowd.footage.keys {
+            crowd.footage[file]?.pieces = (0..<40).map { Piece(from: Double($0) * 0.15, to: Double($0) * 0.15 + 0.4, shot: 0, blurred: false, light: 0.5, pan: 0) }
+        }
+        let cells = crowd.choice(project)
+        XCTAssertEqual(cells.count, Sheet.limit)
+        XCTAssertEqual(Set(Dictionary(grouping: cells, by: \.file).values.map(\.count)), [Sheet.limit / 6])
+    }
+
+    func testLiveliest() throws {
+        let calm = (0..<36).map { CameraStep(time: Double($0) / 12) }
+        XCTAssertEqual(try XCTUnwrap(Piece.liveliest(calm, 0, 3)).time, 1.5, accuracy: 0.1, "спокойный кусок: середина")
+        var busy = calm
+        for index in 26..<32 { busy[index].stir = 0.3 }
+        for index in 4..<8 { busy[index].stir = 0.9; busy[index].soft = true }
+        let found = try XCTUnwrap(Piece.liveliest(busy, 0, 3))
+        XCTAssertEqual(found.time, 28.5 / 12, accuracy: 0.2, "размытое место не годится")
+        XCTAssertGreaterThan(found.life, 0.4)
+    }
+
     func testWantsMontage() {
         for text in ["Автомонтаж", "сделай авто-монтаж, 20 секунд", "авто монтаж", "Смонтируй ролик динамично"] { XCTAssertTrue(ChatModel.wantsMontage(text), text) }
         for text in ["Смонтируй первые два клипа встык", "сделай короче", ""] { XCTAssertFalse(ChatModel.wantsMontage(text), text) }
