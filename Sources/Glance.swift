@@ -174,6 +174,9 @@ struct Piece: Codable, Equatable {
     var beauty: Double?       // -1...1
     var camera: String?       // что делает камера; nil — кусок из редких замеров, там есть только pan и shake
     var rough: Bool?          // ровной работы камеры в плане не нашлось
+    var best: Double?         // самый живой момент куска, секунды файла
+    var life: Double?         // сколько движения вокруг него, 0...1; nil — не измерено
+    var print: PlacePrint?    // приметы фона: по ним узнаём кадры с одного места
 
     /// Одна оценка вместо россыпи чисел, 0...1: по ней Claude отбирает кадры без речи.
     var quality: Double {
@@ -182,6 +185,8 @@ struct Piece: Codable, Equatable {
         if let shake, shake > 0.2 { value -= 0.25 }
         if light < 0.12 { value -= 0.2 }
         if rough == true { value -= 0.15 }
+        // Красивый, но застывший кадр в ролике под музыку выглядит фотографией.
+        if let life { value += life < 0.06 ? -0.15 : 0.2 * min(1, life / 0.4) }
         return clamp(value, 0, 1)
     }
 
@@ -194,12 +199,33 @@ struct Piece: Codable, Equatable {
                 let from = take.from + share * Double(index), to = take.from + share * Double(index + 1)
                 let steps = shot.steps.filter { $0.time >= from && $0.time < to }
                 let soft = steps.filter(\.soft).count
+                let peak = liveliest(steps, from, to)
                 // Дрожь здесь измерена иначе, чем у редких замеров: 0,1 ширины кадра в секунду — уже заметная тряска.
                 return Piece(from: from, to: to, shot: number, blurred: soft * 2 > steps.count, light: shot.light,
                              pan: (take.x * take.x + take.y * take.y).squareRoot(), shake: 2 * take.shake,
-                             camera: take.title, rough: take.kind == .rough)
+                             camera: take.title, rough: take.kind == .rough, best: peak?.time, life: peak?.life)
             }
         }
+    }
+
+    /// Где в куске больше всего происходит: ровный ход камеры и движение людей. Размытые места и рывки не считаются.
+    /// Если кусок спокойный, берём середину.
+    static func liveliest(_ steps: [CameraStep], _ from: Double, _ to: Double) -> (time: Double, life: Double)? {
+        guard steps.count >= 3 else { return nil }
+        let values = steps.map { step -> Double in
+            if step.lost || step.soft { return -1 }
+            let speed = (step.x * step.x + step.y * step.y + step.zoom * step.zoom).squareRoot()
+            return min(1, 1.5 * min(speed, 0.5) + 2 * step.stir)
+        }
+        let middle = (from + to) / 2, half = max(0.1, (to - from) / 2)
+        var best: (score: Double, time: Double, life: Double)?
+        for index in steps.indices {
+            let near = values[max(0, index - 3)...min(values.count - 1, index + 3)]
+            let life = near.reduce(0, +) / Double(near.count)
+            let score = life - 0.1 * abs(steps[index].time - middle) / half
+            if best.map({ score > $0.score }) ?? true { best = (score, steps[index].time, life) }
+        }
+        return best.map { ($0.time, clamp($0.life, 0, 1)) }
     }
 
     /// Планы -> куски. target — желаемая длина, при длинном материале больше трёх секунд.

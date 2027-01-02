@@ -26,6 +26,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var paused: String?
     /// Вставленный ответ, применение которого прервали: Claude для него больше не нужен.
     @Published private(set) var unfinished: String?
+    /// Листы с кадрами исходников для нынешней просьбы.
+    @Published private(set) var sheets: [URL] = []
     /// Прерван ли ответ, который можно продолжить без нового сообщения.
     @Published private var canRetry = false
     @Published private(set) var spent = 0.0
@@ -75,6 +77,7 @@ final class ChatModel: ObservableObject {
         paused = nil
         unfinished = nil
         reading = nil
+        sheets = []
         session += 1
         assembled = nil
     }
@@ -92,9 +95,14 @@ final class ChatModel: ObservableObject {
             service = model.service
         }
         entries.append(Entry(kind: .user, text: text))
-        var parts = ["<project>\(Self.snapshot(store, player))</project>"]
-        if montage, let footage = footage(store.project) { parts.append(footage) }
-        let content = (parts + [text]).map { ["type": "text", "text": $0] }
+        func said(_ text: String) -> [String: Any] { ["type": "text", "text": text] }
+        var content = [said("<project>\(Self.snapshot(store, player))</project>")]
+        if montage {
+            let pictures = mayLook ? sheets.compactMap { try? Data(contentsOf: $0) } : []
+            if let footage = footage(store, sheets: !pictures.isEmpty) { content.append(said(footage)) }
+            content += pictures.map(Self.picture)
+        }
+        content.append(said(text))
         messages.append(["role": "user", "content": content])
         run(model: model, mayLook: mayLook, store: store, player: player)
     }
@@ -116,10 +124,27 @@ final class ChatModel: ObservableObject {
     func retry(model: AIModel, mayLook: Bool, store: ProjectStore, player: PlayerModel) {
         guard !busy, canRetry(with: model) else { return }
         if model.service != service {
-            messages = [unanswered].compactMap { $0 }
+            messages = [mayLook ? unanswered : unanswered.map(Self.withoutPictures)].compactMap { $0 }
             service = model.service
         }
         run(model: model, mayLook: mayLook, store: store, player: player)
+    }
+
+    /// Кадры, показанные одной службе, другой без разрешения не отправляем.
+    private static func withoutPictures(_ message: [String: Any]) -> [String: Any] {
+        var message = message
+        message["content"] = (message["content"] as? [[String: Any]] ?? []).compactMap { block -> [String: Any]? in
+            if block["type"] as? String == "image" { return nil }
+            var block = block
+            if let text = block["text"] as? String { block["text"] = text.replacingOccurrences(of: ChatTools.sheets + "\n\n", with: "") }
+            return block
+        }
+        return message
+    }
+
+    private static func picture(_ jpeg: Data) -> [String: Any] {
+        let source = ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]
+        return ["type": "image", "source": source]
     }
 
     func stop() { work?.cancel() }
@@ -213,8 +238,9 @@ final class ChatModel: ObservableObject {
         return text.contains("автомонтаж") || ["смонтируй ролик", "смонтируй видео", "смонтируй всё", "смонтируй все", "сделай монтаж"].contains { text.hasPrefix($0) }
     }
 
-    /// Разбирает видео проекта и вызывает done. Если разбор занял время или прошёл не полностью, просьба ждёт нажатия в ready.
-    func prepareMontage(_ wish: String, store: ProjectStore, waits: Bool, always: Bool = false, done: @escaping () -> Void) {
+    /// Разбирает видео проекта, рисует листы с кадрами и вызывает done. Просьба ждёт нажатия в ready, если разбор занял время,
+    /// прошёл не полностью или листы пользователь прикладывает сам.
+    func prepareMontage(_ wish: String, store: ProjectStore, waits: Bool, always: Bool = false, pictures: Bool = true, done: @escaping () -> Void) {
         guard !busy else { return }
         busy = true
         ready = nil
@@ -222,17 +248,29 @@ final class ChatModel: ObservableObject {
         unfinished = nil
         correction = nil
         canRetry = false
-        let project = store.project, current = session, language = language
+        sheets = []
+        let project = store.project, current = session, language = language, id = store.currentID
         work = Task {
             let started = Date()
             UIApplication.shared.isIdleTimerDisabled = true   // погасший экран остановил бы разбор
             var report: FootageReader.Report?
+            var pages: [URL] = []
             var stopped = false
             do {
-                report = try await FootageReader.prepare(project, language: language) { [weak self] text, share in
+                var found = try await FootageReader.prepare(project, language: language) { [weak self] text, share in
                     if self?.session == current { self?.reading = (text, share) }
                 }
+                if pictures, found.files > 0 {
+                    do {
+                        pages = try await Sheet.make(project, id, language: language) { [weak self] share in
+                            if self?.session == current { self?.reading = ("Готовлю листы с кадрами", share) }
+                        }
+                    } catch let error where !(error is CancellationError) {
+                        found.problems.append("Листы с кадрами не получились, моменты будут выбраны по описанию: \(error.localizedDescription)")
+                    }
+                }
                 try Task.checkCancellation()
+                report = found
             } catch {
                 report = nil
                 stopped = true
@@ -253,17 +291,69 @@ final class ChatModel: ObservableObject {
                 paused = wish   // просьбу не придётся набирать заново
                 return
             }
+            sheets = pages
             // Об ошибках пользователь должен узнать до отправки, а не после.
-            let slow = waits && Date().timeIntervalSince(started) > 2
+            let slow = waits && (Date().timeIntervalSince(started) > 2 || !pages.isEmpty)
             if slow || always || !report.problems.isEmpty { ready = wish } else { done() }
         }
     }
 
     /// Разбор и правила монтажа для запроса. Читается с диска: пока открыт Claude, Kadr могли закрыть.
     /// Нужны автомонтажу и правкам собранного им ролика: «короче» иначе пришлось бы делать вслепую.
-    private func footage(_ project: Project) -> String? {
-        Library.load(for: project, language: language).spoken().describe(project).map { "\(ChatTools.montage)\n\n<footage>\n\($0)\n</footage>" }
+    private func footage(_ store: ProjectStore, sheets: Bool) -> String? {
+        let library = Library.load(for: store.project, language: language).spoken()
+        guard let text = library.describe(store.project) else { return nil }
+        Sheet.remember(library.choice(store.project), for: store.currentID, store.project.aspect)
+        return ([ChatTools.montage] + (sheets ? [ChatTools.sheets] : []) + ["<footage>\n\(text)\n</footage>"]).joined(separator: "\n\n")
     }
+
+    /// Разборы файлов и кадры под теми номерами, которые видел Claude.
+    private func library(_ store: ProjectStore) -> Library {
+        var result = Library.load(for: store.project, language: language).spoken()
+        result.cells = Sheet.saved(store.currentID)?.cells ?? result.choice(store.project)
+        return result
+    }
+
+    // MARK: - Образец
+
+    /// Запоминает ритм чужого ролика: когда в нём меняется кадр и как звучит песня. Само видео не остаётся.
+    func learn(store: ProjectStore, _ load: @escaping () async throws -> URL) {
+        guard !busy else { return }
+        busy = true
+        let current = session, id = store.currentID
+        reading = ("Загружаю образец", 0)
+        work = Task {
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer {
+                UIApplication.shared.isIdleTimerDisabled = false
+                busy = false
+                if session == current { reading = nil }
+            }
+            do {
+                let url = try await load()
+                defer { try? FileManager.default.removeItem(at: url) }
+                let found = try await CutFinder.read(url) { @MainActor [weak self] share in
+                    if self?.session == current { self?.reading = ("Смотрю образец", share) }
+                }
+                guard !found.cuts.isEmpty else { throw ChatError.message("В этом ролике кадр не меняется, ритм взять не из чего.") }
+                // Звука в образце может не быть: тогда повторяется только длина кадров.
+                let sound = (try? await SoundFile.read(url, from: 0, to: min(found.length, 60), rate: 22050, channels: 1))?.first ?? []
+                let pulse = await Task.detached { CutGrid.listen(sound, rate: 22050).pulse }.value
+                try Task.checkCancellation()
+                let sample = Template(length: found.length, cuts: found.cuts, pulse: Data(pulse))
+                store.edit(in: id) { $0.template = sample }
+                guard session == current else { return }
+                let usual = String(format: "%.1f", found.length / Double(sample.shots))
+                entries.append(Entry(kind: .action, text: "Образец запомнен: кадров \(sample.shots) за \(timeLabel(ticks(found.length))), в среднем по \(usual) с. Следующий автомонтаж возьмёт этот ритм"))
+            } catch is CancellationError {
+                return
+            } catch {
+                if session == current { entries.append(Entry(kind: .problem, text: "Образец не подошёл: \(error.localizedDescription)")) }
+            }
+        }
+    }
+
+    func warn(_ text: String) { entries.append(Entry(kind: .problem, text: text)) }
 
     // MARK: - Через приложение Claude
 
@@ -283,8 +373,11 @@ final class ChatModel: ObservableObject {
         ready = nil
         paused = nil
         entries.append(Entry(kind: .user, text: text))
-        entries.append(Entry(kind: .action, text: "Запрос скопирован. Вставьте его в Claude, а готовый ответ скопируйте и вставьте сюда"))
-        return Handoff.prompt(text, project: Self.snapshot(store, player), footage: montage ? footage(store.project) : nil, talk: Array(talk))
+        let pictures = montage && !sheets.isEmpty
+        entries.append(Entry(kind: .action, text: pictures
+            ? "Запрос скопирован. Вставьте его в Claude и прикрепите через «+» последние фото, листов: \(sheets.count). Готовый ответ скопируйте и вставьте сюда"
+            : "Запрос скопирован. Вставьте его в Claude, а готовый ответ скопируйте и вставьте сюда"))
+        return Handoff.prompt(text, project: Self.snapshot(store, player), footage: montage ? footage(store, sheets: pictures) : nil, talk: Array(talk), sheets: pictures)
     }
 
     /// Ответ из приложения Claude. Команды применяются все сразу или не применяется ни одна.
@@ -303,6 +396,7 @@ final class ChatModel: ObservableObject {
                 // Разбора может не быть: систему попросили освободить место или Kadr обновили. Без него монтаж собрался бы вслепую.
                 if answer.commands.contains(where: { $0.name == "build_montage" }) { try await readAgain(store.project) }
                 try await apply(answer.commands, store, player)
+                sheets = []
                 if answer.cut { entries.append(Entry(kind: .problem, text: "Конец ответа не скопировался: монтаж собран, остальное, например субтитры, не применено.")) }
                 if !answer.note.isEmpty { entries.append(Entry(kind: .answer, text: answer.note)) }
             } catch is CancellationError {
@@ -313,7 +407,7 @@ final class ChatModel: ObservableObject {
                     // Kadr могли закрыть, пока открыт Claude: тогда о просьбе говорит только прошлый ответ.
                     let montage = asked?.montage ?? (text.contains("build_montage") || !store.project.sources.isEmpty)
                     correction = Handoff.prompt(asked?.text ?? "то, что задумано в твоём прошлом ответе", project: Self.snapshot(store, player),
-                                                footage: montage ? footage(store.project) : nil, talk: asked?.talk ?? [], failure: Handoff.correction(text, rejection))
+                                                footage: montage ? footage(store, sheets: false) : nil, talk: asked?.talk ?? [], failure: Handoff.correction(text, rejection))
                 }
                 entries.append(Entry(kind: .problem, text: error.localizedDescription))
             }
@@ -326,7 +420,8 @@ final class ChatModel: ObservableObject {
             guard let ready = Library.ready(clip), ready.listened else { return false }
             return !ready.hasSound || ready.speech.values.contains(where: \.done)
         }
-        if complete { return }
+        let heard = project.music.allSatisfy { Library.read(Tune.self, $0.fileName)?.version == Tune.version }
+        if complete, heard { return }
         let current = session
         UIApplication.shared.isIdleTimerDisabled = true
         defer {
@@ -353,7 +448,7 @@ final class ChatModel: ObservableObject {
         var notes: [String] = []
         var focus: Range<Int64>?
         var troubles: [String] = []
-        let library = Library.load(for: start, language: language).spoken()
+        let library = self.library(store)
         let builds = commands.contains { $0.name == "build_montage" }
         for (index, command) in commands.enumerated() {
             if command.name == "add_captions" {
@@ -422,9 +517,7 @@ final class ChatModel: ObservableObject {
                 }
                 let picture = try await Self.frame(store.project, at: time)
                 entries.append(Entry(kind: .action, text: "Посмотрел кадр \(timeLabel(time))"))
-                let source = ["type": "base64", "media_type": "image/jpeg", "data": picture.base64EncodedString()]
-                let image: [String: Any] = ["type": "image", "source": source]
-                result["content"] = [image]
+                result["content"] = [Self.picture(picture)]
             case "add_captions":
                 let lines = try await Self.captions(input, for: store.project)
                 save(store, &original)
@@ -438,7 +531,7 @@ final class ChatModel: ObservableObject {
                 result["content"] = Self.json(["ok": true, "project": EditorCommands.summary(store.project, playhead: player.time)])
             default:
                 var project = store.project
-                let outcome = try EditorCommands.run(name, input, on: &project, library: Library.load(for: project, language: language).spoken())
+                let outcome = try EditorCommands.run(name, input, on: &project, library: library(store))
                 if project != store.project {
                     if name == "build_montage", !built {
                         keepOriginal(original ?? store.project, store)

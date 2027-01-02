@@ -17,6 +17,8 @@ struct TrackArea: View {
     let player: PlayerModel          // без наблюдения: дорожки не перерисовываются на каждом кадре
     @Binding var selection: EditSelection?
     var videoOnly = false
+    /// Сколько места отвела страница: от этого зависит, нужно ли листать дорожки вверх и вниз.
+    var height: CGFloat = 52
     /// Нажатие на пустую дорожку.
     var add: (Lane) -> Void = { _ in }
 
@@ -26,6 +28,8 @@ struct TrackArea: View {
 
     private let row: CGFloat = 30
     private let videoRow: CGFloat = 48
+    private let rulerRow: CGFloat = 38   // по ней водят пальцем: ниже в неё трудно попасть
+    private let gap: CGFloat = 4
     private let shortest = ticksPerSecond / 5
 
     private var project: Project { store.project }
@@ -33,7 +37,8 @@ struct TrackArea: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView(videoOnly ? .horizontal : [.horizontal, .vertical], showsIndicators: false) {
+            // Вбок едет всё вместе, вверх и вниз — только дорожки под линейкой. Одна лента на обе стороны ехала бы наискосок.
+            ScrollView(.horizontal, showsIndicators: false) {
                 ZStack(alignment: .topLeading) {
                     if videoOnly {
                         VStack(alignment: .leading, spacing: 0) {
@@ -41,15 +46,13 @@ struct TrackArea: View {
                             videoTrack
                         }
                     } else {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: gap) {
                             ruler
-                            if project.overlays.isEmpty { emptyLane(.overlay, "Видео поверх видео", "pip") } else { overlayTrack }
-                            videoTrack
-                            if project.texts.isEmpty { emptyLane(.text, "Текст", "textformat") } else { textTrack }
-                            if project.music.isEmpty { emptyLane(.music, "Музыка", "music.note") } else { musicTrack }
+                            ScrollView(.vertical, showsIndicators: false) { lanes }
+                                .scrollDisabled(lanesHeight <= height - rulerRow - gap)
                         }
                     }
-                    Playhead(player: player, scale: scale)
+                    Playhead(player: player, scale: scale, knob: !videoOnly)
                 }
                 .frame(width: width, alignment: .topLeading)
             }
@@ -69,6 +72,23 @@ struct TrackArea: View {
         )
     }
 
+    private var lanes: some View {
+        VStack(alignment: .leading, spacing: gap) {
+            if project.overlays.isEmpty { emptyLane(.overlay, "Видео поверх видео", "pip") } else { overlayTrack }
+            videoTrack
+            if project.texts.isEmpty { emptyLane(.text, "Текст", "textformat") } else { textTrack }
+            if project.music.isEmpty { emptyLane(.music, "Музыка", "music.note") } else { musicTrack }
+        }
+        .padding(.vertical, 2)   // иначе срезалась бы рамка выбранного клипа
+    }
+
+    private var lanesHeight: CGFloat {
+        func rows(_ ranges: [(start: Int64, end: Int64)]) -> Int { (assignLanes(ranges).max() ?? 0) + 1 }
+        let count = rows(project.overlays.map { ($0.start, $0.end) }) + rows(project.texts.map { ($0.start, $0.end) })
+            + rows(project.music.map { ($0.start, $0.end) })
+        return CGFloat(count) * (row + 2) + videoRow + 2 + 3 * gap + 4
+    }
+
     /// Пустая дорожка — кнопка, а не просто место.
     private func emptyLane(_ lane: Lane, _ title: String, _ icon: String) -> some View {
         Button { add(lane) } label: {
@@ -81,7 +101,7 @@ struct TrackArea: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 8)
-            .frame(width: width, height: row)
+            .frame(width: width, height: row + 2)
             .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
@@ -107,14 +127,21 @@ struct TrackArea: View {
         return HStack(spacing: 0) {
             ForEach(0..<count, id: \.self) { second in
                 Text(second % step == 0 ? "\(second)" : "")
-                    .font(.system(size: 10).monospacedDigit())
+                    .font(.system(size: 14, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize()
-                    .frame(width: CGFloat(scale), height: 20, alignment: .leading)
-                    .overlay(alignment: .bottomLeading) { Color.gray.frame(width: 1, height: 6) }
+                    .padding(.leading, 4)
+                    .padding(.bottom, 8)
+                    .frame(width: CGFloat(scale), height: rulerRow, alignment: .leading)
+                    .overlay(alignment: .bottomLeading) { Color.gray.frame(width: 1.5, height: 12) }
+                    .overlay(alignment: .bottomLeading) {
+                        if scale >= 36 { Color.gray.opacity(0.6).frame(width: 1, height: 6).offset(x: CGFloat(scale) / 2) }
+                    }
                     .id("second\(second)")
             }
         }
+        .frame(width: width, alignment: .leading)
+        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -124,6 +151,8 @@ struct TrackArea: View {
                 }
                 .onEnded { _ in player.setScrubbing(false) }
         )
+        .accessibilityElement()
+        .accessibilityLabel("Линейка времени")
         .accessibilityIdentifier("ruler")
     }
 
@@ -373,12 +402,17 @@ struct TrackArea: View {
 private struct Playhead: View {
     @ObservedObject var player: PlayerModel
     let scale: Double
+    /// Головка на линейке: видно, за что вести.
+    let knob: Bool
 
     var body: some View {
         Rectangle()
             .fill(.red)
             .frame(width: 2)
             .frame(maxHeight: .infinity)
+            .overlay(alignment: .top) {
+                if knob { RoundedRectangle(cornerRadius: 4).fill(.red).frame(width: 12, height: 16) }
+            }
             .offset(x: CGFloat(seconds(player.time) * scale) - 1)
             .allowsHitTesting(false)
     }

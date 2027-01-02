@@ -467,6 +467,15 @@ struct MusicItem: Codable, Equatable, Identifiable {
     var url: URL { ProjectStore.mediaDirectory.appendingPathComponent(fileName) }
 }
 
+/// Ритм чужого ролика, по которому собирается свой. Самого видео здесь нет: только длины кадров и удары звука.
+struct Template: Codable, Equatable {
+    var length: Double         // секунды
+    var cuts: [Double] = []    // когда в нём меняется кадр
+    var pulse = Data()         // огибающая атак, 100 значений в секунду: по ней узнаём ту же песню
+
+    var shots: Int { cuts.count + 1 }
+}
+
 // MARK: - Проект
 
 struct Project: Codable, Equatable {
@@ -480,6 +489,7 @@ struct Project: Codable, Equatable {
     var output = Output.sdr
     /// Все исходники автомонтажа, по образцу на файл: и те, что в ролик не вошли. Из них чат собирает новый вариант.
     var sources: [Clip] = []
+    var template: Template?
 
     /// Длина перехода перед клипом: не больше половины каждого из соседей.
     func transitionLength(at index: Int) -> Int64 {
@@ -596,7 +606,7 @@ struct Project: Codable, Equatable {
         return Overlay(clip: clip, start: start)
     }
 
-    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, overlays, texts, music, frameRate, output, sources }
+    enum CodingKeys: String, CodingKey { case schemaVersion, aspect, clips, overlays, texts, music, frameRate, output, sources, template }
 }
 
 extension Project {
@@ -611,6 +621,7 @@ extension Project {
         frameRate = try c.decodeIfPresent(Int.self, forKey: .frameRate) ?? 30
         output = try c.decodeIfPresent(Output.self, forKey: .output) ?? .sdr
         sources = try c.decodeIfPresent([Clip].self, forKey: .sources) ?? []
+        template = try c.decodeIfPresent(Template.self, forKey: .template)
     }
 }
 

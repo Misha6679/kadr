@@ -357,7 +357,7 @@ final class MotionTests: XCTestCase {
         }, rate: 16000, start: 0)
         project.clips[0].inPoint = 600
         let text = try XCTUnwrap(library.describe(project))
-        for part in ["камера готова 2.00-6.00 и 7.00-9.50", "кадр 2.00-6.00: камера едет вправо", "радость, пик 5.00", "смех, пик 7.20", "громче обычного] Смотрите сюда"] {
+        for part in ["камера готова 2.00-6.00 и 7.00-9.50", "№1 2.00-6.00: место 2, камера едет вправо", "радость, пик 5.00", "смех, пик 7.20", "громче обычного] Смотрите сюда"] {
             XCTAssertTrue(text.contains(part), "\(part)\n\(text)")
         }
         XCTAssertFalse(text.contains("0.00-2.00"), "нерабочее место не предлагаем")
@@ -365,11 +365,11 @@ final class MotionTests: XCTestCase {
 
         // Смех на дрожащем кадре не теряется среди картинок ровнее.
         library.footage["talk"]?.pieces = (0..<10).map { Piece(from: Double($0), to: Double($0) + 1, shot: 0, blurred: $0 == 7, light: 0.5, pan: 0, shake: 0, camera: "камера стоит") }
-        XCTAssertTrue(try XCTUnwrap(library.describe(project)).contains("кадр 7.00-8.00: камера стоит, смех"))
+        XCTAssertTrue(try XCTUnwrap(library.describe(project)).contains("7.00-8.00: место 1, камера стоит, смех"))
         // Оставленный автором кусок вне рабочей части всё равно виден.
         project.clips[0].inPoint = 600
         project.clips[0].outPoint = 1080
-        XCTAssertTrue(try XCTUnwrap(library.describe(project)).contains("кадр 1.00-1.80: камера не успокоилась"))
+        XCTAssertTrue(try XCTUnwrap(library.describe(project)).contains("№1 1.00-1.80: камера не успокоилась"))
         for word in ["Камера готова", "Пик не режь"] { XCTAssertTrue(ChatTools.montage.contains(word), word) }
     }
 

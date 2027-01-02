@@ -1050,6 +1050,44 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(Library.load(for: Project(clips: [clip]), language: "ru-RU").footage.count, 1)
     }
 
+    /// Листы с кадрами: рисуются из настоящего файла, второй раз берутся готовые, номера переживают перезапуск.
+    func testSheets() async throws {
+        _ = ProjectStore()
+        let clip = try await MovieFile(url: try await makeVideo(seconds: 4)).makeClip(), id = UUID()
+        let project = Project(clips: [clip])
+        var footage = Footage(covered: Span(from: 0, to: 4), first: 0, width: 640, height: 360)
+        footage.pieces = (0..<4).map { Piece(from: Double($0), to: Double($0 + 1), shot: $0, blurred: false, light: 0.5, pan: 0) }
+        Library.write(footage, clip.fileName)
+        defer {
+            for file in [clip.fileName, "sheets"] { try? FileManager.default.removeItem(at: Library.url(file)) }
+        }
+        var steps = 0
+        let pages = try await Sheet.make(project, id, language: "ru-RU") { _ in steps += 1 }
+        XCTAssertEqual([pages.count, steps], [1, 4])
+        let image = try XCTUnwrap(UIImage(contentsOfFile: XCTUnwrap(pages.first).path)?.cgImage)
+        XCTAssertEqual([image.width, image.height], [356 * 4, 664], "один ряд")
+        // Под полосой с номером — картинка, а не пустое место.
+        let middle = sample(image, 0.125, 0.55)
+        XCTAssertGreaterThan(middle.r + middle.g + middle.b, 60)
+        let again = try await Sheet.make(project, id, language: "ru-RU") { _ in steps += 1 }
+        XCTAssertEqual(again, pages)
+        XCTAssertEqual(steps, 4, "готовые листы заново не рисуются")
+        XCTAssertEqual(Sheet.saved(id)?.cells.map(\.time), [0.5, 1.5, 2.5, 3.5])
+        XCTAssertNil(Sheet.saved(UUID()), "листы другого проекта не годятся")
+
+        // Без листов номера всё равно запоминаются.
+        var other = try XCTUnwrap(Sheet.saved(id)).cells
+        other.removeLast()
+        Sheet.remember(other, for: id, .vertical)
+        XCTAssertEqual(Sheet.saved(id)?.cells.count, 3)
+        XCTAssertEqual(Sheet.saved(id).map(Sheet.pages), [])
+        for (aspect, count) in [(Aspect.vertical, 5), (.vertical, 96), (.horizontal, 96)] {
+            let layout = Sheet.Layout(aspect, count: count)
+            XCTAssertLessThanOrEqual(max(layout.width, CGFloat(layout.rows) * layout.row), 2000)
+            XCTAssertLessThanOrEqual((min(count, Sheet.limit) + layout.count - 1) / layout.count, 4)
+        }
+    }
+
     // MARK: - Помощники
 
     private func frame(_ project: Project, at time: Int64) async throws -> CGImage {

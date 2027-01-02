@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 struct ChatView: View {
@@ -15,9 +16,11 @@ struct ChatView: View {
     @State private var settings = false
     @FocusState private var typing: Bool
     @Environment(\.openURL) private var openURL
-    /// Службы, для которых пользователь согласился отправлять расшифровку речи.
-    @AppStorage("montageConsent") private var consent = ""
+    /// Службы, для которых пользователь согласился отправлять расшифровку речи и кадры. До 0.7 кадры не уходили, поэтому ключ новый.
+    @AppStorage("montageConsent7") private var consent = ""
     @State private var asking: Asking?
+    @State private var choosingSample = false
+    @State private var pickedSample: PhotosPickerItem?
 
     /// Что сделать после согласия и какую просьбу вернуть в поле ввода при отказе.
     private struct Asking {
@@ -53,11 +56,23 @@ struct ChatView: View {
             Button("Отмена", role: .cancel) { if let wish = asked.wish { draft = wish } }
         } message: { _ in
             Text(model.service == .gemini
-                 ? "Для автомонтажа в Google уйдёт расшифровка всей речи из ваших видео, описание кадров и эмоций на лицах. На бесплатном тарифе Google использует присланное, и его могут читать люди."
-                 : "Для автомонтажа в Anthropic уйдёт расшифровка всей речи из ваших видео, описание кадров и эмоций на лицах.")
+                 ? "Для автомонтажа в Google уйдёт расшифровка всей речи из ваших видео, описание кадров и эмоций на лицах\(pictures). На бесплатном тарифе Google использует присланное, и его могут смотреть люди."
+                 : "Для автомонтажа в Anthropic уйдёт расшифровка всей речи из ваших видео, описание кадров и эмоций на лицах\(pictures).")
         }
         .sheet(isPresented: $settings) { ChatSettings(model: $model, mayLook: mayLook, viaApp: $viaApp) }
+        .photosPicker(isPresented: $choosingSample, selection: $pickedSample, matching: .videos, preferredItemEncoding: .current)
+        .onChange(of: pickedSample) { _, item in
+            guard let item else { return }
+            pickedSample = nil
+            chat.learn(store: store) {
+                guard let movie = try await item.loadTransferable(type: MovieFile.self) else { throw EditorError.noVideo }
+                return movie.url
+            }
+        }
     }
+
+    /// Добавка к вопросу о согласии: кадры уходят, только если их показ включён.
+    private var pictures: String { mayLook.wrappedValue ? ", до \(Sheet.limit) самих кадров" : "" }
 
     private var header: some View {
         HStack {
@@ -105,12 +120,17 @@ struct ChatView: View {
                     } else if let wish = chat.paused {
                         Button("Продолжить разбор") { montage(wish) }.buttonStyle(.borderedProminent)
                     } else if let wish = chat.ready {
+                        if viaApp, !chat.sheets.isEmpty { SheetCard(pages: chat.sheets) }
                         Button(viaApp ? "Скопировать запрос и открыть Claude" : "Отправить в \(model.service.title)") { deliver(wish) }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("deliver")
                     } else if viaApp {
                         if let correction = chat.correction {
                             Button("Попросить Claude исправить") { carry(correction) }.buttonStyle(.bordered)
+                        } else if !chat.sheets.isEmpty {
+                            // Запрос уже в Claude, а листы могли не прикрепиться.
+                            ShareLink(items: chat.sheets) { Label("Поделиться листами с кадрами", systemImage: "square.and.arrow.up") }
+                                .buttonStyle(.bordered)
                         }
                     } else if chat.canRetry(with: model) {
                         Button("Продолжить") {
@@ -161,7 +181,7 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             if viaApp {
                 Text("Напишите, что изменить. Kadr скопирует запрос и откроет Claude: вставьте его там, а готовый ответ скопируйте и вставьте сюда, правки применятся сразу. Ключ не нужен, тратятся лимиты вашей подписки Claude.")
-                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Для автомонтажа и правок собранного им ролика — ещё расшифровку речи, краткое описание кадров, хода камеры и эмоций на лицах. Видео, звук и сами кадры в Claude не отправляются. Речь распознаёт телефон, а если модели для языка на нём нет — Apple.")
+                Text("Claude получит просьбу и описание проекта: тексты надписей, субтитров и маркеров, названия песен. Для автомонтажа и правок собранного им ролика — ещё расшифровку речи, краткое описание кадров, хода камеры и эмоций на лицах, а ещё листы с кадрами, если вы их прикрепите. Видео и звук в Claude не отправляются. Речь распознаёт телефон, а если модели для языка на нём нет — Apple.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(viaApp ? "Например:" : "Напишите, что изменить в ролике. Например:").foregroundStyle(.secondary)
@@ -169,6 +189,9 @@ struct ChatView: View {
                      "Поставь плавные переходы между клипами"], id: \.self) { hint in
                 Button(hint) { draft = hint; typing = true }.buttonStyle(.bordered)
             }
+            Button("Автомонтаж в ритме другого ролика") { choosingSample = true }
+                .buttonStyle(.bordered)
+                .disabled(store.project.clips.isEmpty)
         }
     }
 
@@ -193,6 +216,7 @@ struct ChatView: View {
             } label: { Text(language.prefix(2).uppercased()).font(.footnote.weight(.semibold)) }
                 .accessibilityLabel("Язык речи в видео")
                 .disabled(chat.busy)
+            sample
             Spacer()
             if viaApp {
                 // Системная кнопка вставки: с ней iOS не спрашивает разрешение на чужой буфер обмена.
@@ -203,6 +227,22 @@ struct ChatView: View {
             }
         }
         .font(.callout)
+    }
+
+    /// Ролик-образец: из него берётся только ритм склеек.
+    private var sample: some View {
+        Menu {
+            if let sample = store.project.template {
+                Section("Образец: кадров \(sample.shots) за \(timeLabel(ticks(sample.length)))") {
+                    Button("Другой образец", systemImage: "film") { choosingSample = true }
+                    Button("Убрать образец", systemImage: "trash", role: .destructive) { store.edit { $0.template = nil } }
+                }
+            } else {
+                Button("Взять ритм из другого ролика", systemImage: "film") { choosingSample = true }
+            }
+        } label: { Image(systemName: store.project.template == nil ? "film" : "film.fill") }
+            .accessibilityLabel("Образец ритма")
+            .disabled(chat.busy || store.project.clips.isEmpty)
     }
 
     private var input: some View {
@@ -254,7 +294,7 @@ struct ChatView: View {
     private func montage(_ wish: String, always: Bool = false) {
         withConsent(wish) {
             player.player.pause()
-            chat.prepareMontage(wish, store: store, waits: viaApp, always: always) { deliver(wish) }
+            chat.prepareMontage(wish, store: store, waits: viaApp, always: always, pictures: viaApp || mayLook.wrappedValue) { deliver(wish) }
         }
     }
 
@@ -266,18 +306,56 @@ struct ChatView: View {
     private func deliver(_ wish: String) {
         if took(text) { return }   // пока шёл разбор, в поле уже вставили готовый ответ
         if viaApp {
-            carry(chat.handOff(wish, montage: true, store: store, player: player))
+            carry(chat.handOff(wish, montage: true, store: store, player: player), chat.sheets)
         } else {
             withConsent(nil) { chat.send(wish, model: model, mayLook: mayLook.wrappedValue, montage: true, store: store, player: player) }
         }
     }
 
-    private func carry(_ prompt: String) {
+    private func carry(_ prompt: String, _ sheets: [URL] = []) {
         UIPasteboard.general.string = prompt
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-fakeClaude") { return }   // тест остаётся в Kadr
         #endif
-        openURL(Handoff.link)
+        Task {
+            if !sheets.isEmpty, await !Sheet.keep(sheets) {
+                chat.warn("Листы не попали в «Фото»: нет доступа. Разрешите его в Настройках или отправьте листы кнопкой «Поделиться». Запрос уже скопирован.")
+                return
+            }
+            openURL(Handoff.link)
+        }
+    }
+}
+
+/// Листы с кадрами перед отправкой: что увидит Claude и что с ними сделать.
+private struct SheetCard: View {
+    let pages: [URL]
+    @State private var images: [UIImage] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(images.enumerated()), id: \.offset) { _, image in
+                        Image(uiImage: image).resizable().scaledToFit().frame(height: 170).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            .frame(height: 170)
+            Text("Эти листы увидит Claude, по номерам он выберет моменты. Kadr положит их в «Фото» и скопирует запрос. В Claude:")
+            Text("1. Вставьте запрос.\n2. Нажмите «+» и прикрепите последние фото, листов: \(pages.count).\n3. Отправьте, скопируйте ответ и вставьте его здесь.")
+                .foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sheets")
+        .task {
+            for page in pages {
+                guard let image = UIImage(contentsOfFile: page.path), image.size.height > 0 else { continue }
+                let small = CGSize(width: 510 * image.size.width / image.size.height, height: 510)
+                images.append(await image.byPreparingThumbnail(ofSize: small) ?? image)
+            }
+        }
     }
 }
 
@@ -301,7 +379,7 @@ private struct KeyForm: View {
     private var privacy: String {
         switch service {
         case .claude:
-            return "В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Для автомонтажа — ещё расшифровка речи, описание кадров и эмоций на лицах. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата."
+            return "В Anthropic отправляются ваши сообщения, описание проекта с текстом надписей и кадры, которые Claude попросит посмотреть. Для автомонтажа — ещё расшифровка речи, описание кадров и эмоций на лицах и листы с кадрами. Видео и звук целиком не отправляются. Просмотр кадров можно выключить в настройках чата."
         case .gemini:
             return "В Google отправляются ваши сообщения и описание проекта: тексты надписей, субтитров и маркеров, названия песен. На бесплатном тарифе Google использует их для улучшения своих продуктов, и их могут читать люди: не пишите личного. Автомонтаж отправляет туда же расшифровку всей речи из ваших видео, описание кадров и эмоций на лицах. Кадры не отправляются, пока вы не включите это в настройках чата."
         }

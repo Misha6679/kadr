@@ -22,6 +22,17 @@ final class EditUITests: XCTestCase {
         let canvas = app.descendants(matching: .any).matching(identifier: "canvas").firstMatch
         let size = canvas.frame.size
 
+        // Все дорожки помещаются: вверх и вниз лента не ездит, даже если вести по ней наискосок.
+        let ruler = app.descendants(matching: .any).matching(identifier: "ruler").firstMatch
+        let level = clips.firstMatch.frame.minY, line = ruler.frame.minY
+        let middle = clips.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for shift in [CGVector(dx: 0, dy: -60), CGVector(dx: -30, dy: 60)] {
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(shift), withVelocity: .default, thenHoldForDuration: 0.3)
+            XCTAssertEqual(clips.firstMatch.frame.minY, level, accuracy: 1, "дорожки стоят на месте")
+            XCTAssertEqual(ruler.frame.minY, line, accuracy: 1, "линейка стоит на месте")
+        }
+        XCTAssertGreaterThanOrEqual(ruler.frame.height, 36, "по линейке легко попасть")
+
         /// Поднимает панель инструмента и ждёт её.
         func open(_ tool: String) {
             let close = app.buttons["Закрыть панель"]

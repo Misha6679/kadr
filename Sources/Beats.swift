@@ -66,7 +66,7 @@ enum BeatFinder {
     }
 
     /// Рост громкости за 20 мс, средний по полосам, в десятичных порядках.
-    private static func attacks(_ samples: [Float], _ rate: Double, _ size: Int, _ hop: Int, _ count: Int) -> [Float]? {
+    static func attacks(_ samples: [Float], _ rate: Double, _ size: Int, _ hop: Int, _ count: Int) -> [Float]? {
         let half = size / 2, order = vDSP_Length(size.trailingZeroBitCount)
         guard let setup = vDSP_create_fftsetup(order, FFTRadix(kFFTRadix2)) else { return nil }
         defer { vDSP_destroy_fftsetup(setup) }

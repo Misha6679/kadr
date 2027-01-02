@@ -16,8 +16,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Kadr
-        CFBundleShortVersionString: "0.6"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "0.7"
+        CFBundleVersion: "7"
         # Системные кнопки, например «Вставить», на языке телефона.
         CFBundleAllowMixedLocalizations: true
         UILaunchScreen: {}
