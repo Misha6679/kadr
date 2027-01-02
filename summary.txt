@@ -1,0 +1,217 @@
+** TEST SUCCEEDED **
+/Users/runner/work/kadr/kadr/Sources/Compositor.swift:38:9: warning: stored property 'requiredSourceTrackIDs' of 'Sendable'-conforming class 'RenderInstruction' has non-Sendable type '[NSValue]?'
+2027-01-02 00:52:25.890 appintentsmetadataprocessor[15298:52353] warning: Metadata extraction skipped. No AppIntents.framework dependency found.
+2027-01-02 00:53:10.637 appintentsmetadataprocessor[16061:54578] warning: Metadata extraction skipped. No AppIntents.framework dependency found.
+2027-01-02 00:53:18.556 appintentsmetadataprocessor[16217:55060] warning: Metadata extraction skipped. No AppIntents.framework dependency found.
+2027-01-02 00:55:50.629792+0000 Kadr[18982:65354] fopen failed for data file: errno = 2 (No such file or directory)
+2027-01-02 00:55:51.350228+0000 Kadr[18982:65354] fopen failed for data file: errno = 2 (No such file or directory)
+program_source:140:13: warning: unused variable 'second' [-Wunused-variable]
+program_source:148:13: warning: unused variable 'second' [-Wunused-variable]
+program_source:150:13: warning: unused variable 'second' [-Wunused-variable]
+program_source:152:13: warning: unused variable 'second' [-Wunused-variable]
+program_source:213:1: warning: non-void function does not return a value in all control paths [-Wreturn-type]
+program_source:25:14: warning: unused function 'mod' [-Wunused-function]
+program_source:26:15: warning: unused function 'mod' [-Wunused-function]
+program_source:27:15: warning: unused function 'mod' [-Wunused-function]
+program_source:28:15: warning: unused function 'mod' [-Wunused-function]
+program_source:29:15: warning: unused function 'mod' [-Wunused-function]
+program_source:293:13: warning: unused variable 'second' [-Wunused-variable]
+program_source:30:15: warning: unused function 'mod' [-Wunused-function]
+program_source:31:15: warning: unused function 'mod' [-Wunused-function]
+program_source:32:14: warning: unused function 'atan' [-Wunused-function]
+program_source:33:15: warning: unused function 'atan' [-Wunused-function]
+program_source:34:15: warning: unused function 'atan' [-Wunused-function]
+program_source:53:23: warning: unused function 'operator*=' [-Wunused-function]
+program_source:54:23: warning: unused function 'operator*=' [-Wunused-function]
+program_source:96:13: warning: unused variable 'second' [-Wunused-variable]
+program_source:98:13: warning: unused variable 'second' [-Wunused-variable]
+Test Case '-[KadrTests.ChatTests testBadCommandsChangeNothing]' passed (0.047 seconds).
+Test Case '-[KadrTests.ChatTests testBadCommandsChangeNothing]' started.
+Test Case '-[KadrTests.ChatTests testClipCommands]' passed (0.031 seconds).
+Test Case '-[KadrTests.ChatTests testClipCommands]' started.
+Test Case '-[KadrTests.ChatTests testDamagedAnswers]' passed (0.106 seconds).
+Test Case '-[KadrTests.ChatTests testDamagedAnswers]' started.
+Test Case '-[KadrTests.ChatTests testGeminiErrors]' passed (0.040 seconds).
+Test Case '-[KadrTests.ChatTests testGeminiErrors]' started.
+Test Case '-[KadrTests.ChatTests testGeminiTools]' passed (0.014 seconds).
+Test Case '-[KadrTests.ChatTests testGeminiTools]' started.
+Test Case '-[KadrTests.ChatTests testHandoffApplies]' passed (0.123 seconds).
+Test Case '-[KadrTests.ChatTests testHandoffApplies]' started.
+Test Case '-[KadrTests.ChatTests testHandoffPrompt]' passed (0.043 seconds).
+Test Case '-[KadrTests.ChatTests testHandoffPrompt]' started.
+Test Case '-[KadrTests.ChatTests testHandoffRead]' passed (0.011 seconds).
+Test Case '-[KadrTests.ChatTests testHandoffRead]' started.
+Test Case '-[KadrTests.ChatTests testKeychain]' passed (0.058 seconds).
+Test Case '-[KadrTests.ChatTests testKeychain]' started.
+Test Case '-[KadrTests.ChatTests testMontageSurvivesSmallErrors]' passed (0.976 seconds).
+Test Case '-[KadrTests.ChatTests testMontageSurvivesSmallErrors]' started.
+Test Case '-[KadrTests.ChatTests testRequestAndErrors]' passed (0.015 seconds).
+Test Case '-[KadrTests.ChatTests testRequestAndErrors]' started.
+Test Case '-[KadrTests.ChatTests testTextMusicColorAndKeyframes]' passed (0.021 seconds).
+Test Case '-[KadrTests.ChatTests testTextMusicColorAndKeyframes]' started.
+Test Case '-[KadrTests.ChatTests testToolDefinitionsMatchCommands]' passed (0.009 seconds).
+Test Case '-[KadrTests.ChatTests testToolDefinitionsMatchCommands]' started.
+Test Case '-[KadrTests.ColorTests testCopyAndPasteNodes]' passed (0.004 seconds).
+Test Case '-[KadrTests.ColorTests testCopyAndPasteNodes]' started.
+Test Case '-[KadrTests.ColorTests testCSTMatchesReference]' passed (2.523 seconds).
+Test Case '-[KadrTests.ColorTests testCSTMatchesReference]' started.
+Test Case '-[KadrTests.ColorTests testCurves]' passed (0.528 seconds).
+Test Case '-[KadrTests.ColorTests testCurves]' started.
+Test Case '-[KadrTests.ColorTests testCurvesMatchPublishedFormulas]' passed (0.941 seconds).
+Test Case '-[KadrTests.ColorTests testCurvesMatchPublishedFormulas]' started.
+Test Case '-[KadrTests.ColorTests testExposureIsLinearLight]' passed (0.282 seconds).
+Test Case '-[KadrTests.ColorTests testExposureIsLinearLight]' started.
+Test Case '-[KadrTests.ColorTests testFrameTransform]' passed (0.004 seconds).
+Test Case '-[KadrTests.ColorTests testFrameTransform]' started.
+Test Case '-[KadrTests.ColorTests testGraphEditing]' passed (0.009 seconds).
+Test Case '-[KadrTests.ColorTests testGraphEditing]' started.
+Test Case '-[KadrTests.ColorTests testGraphMixing]' passed (0.839 seconds).
+Test Case '-[KadrTests.ColorTests testGraphMixing]' started.
+Test Case '-[KadrTests.ColorTests testLut]' passed (9.501 seconds).
+Test Case '-[KadrTests.ColorTests testLut]' started.
+Test Case '-[KadrTests.ColorTests testLutDoesNotFreezeScreen]' passed (6.281 seconds).
+Test Case '-[KadrTests.ColorTests testLutDoesNotFreezeScreen]' started.
+Test Case '-[KadrTests.ColorTests testMatricesMatchManufacturers]' passed (0.002 seconds).
+Test Case '-[KadrTests.ColorTests testMatricesMatchManufacturers]' started.
+Test Case '-[KadrTests.ColorTests testQualifier]' passed (0.245 seconds).
+Test Case '-[KadrTests.ColorTests testQualifier]' started.
+Test Case '-[KadrTests.ColorTests testScopes]' passed (3.718 seconds).
+Test Case '-[KadrTests.ColorTests testScopes]' started.
+Test Case '-[KadrTests.ColorTests testToneAndGamutMapping]' passed (0.120 seconds).
+Test Case '-[KadrTests.ColorTests testToneAndGamutMapping]' started.
+Test Case '-[KadrTests.ColorTests testWheels]' passed (0.167 seconds).
+Test Case '-[KadrTests.ColorTests testWheels]' started.
+Test Case '-[KadrTests.ColorTests testWindow]' passed (0.115 seconds).
+Test Case '-[KadrTests.ColorTests testWindow]' started.
+Test Case '-[KadrTests.EngineTests testCaptionGrouping]' passed (0.003 seconds).
+Test Case '-[KadrTests.EngineTests testCaptionGrouping]' started.
+Test Case '-[KadrTests.EngineTests testCatalogSample]' passed (53.669 seconds).
+Test Case '-[KadrTests.EngineTests testCatalogSample]' started.
+Test Case '-[KadrTests.EngineTests testChatLoop]' passed (5.875 seconds).
+Test Case '-[KadrTests.EngineTests testChatLoop]' started.
+Test Case '-[KadrTests.EngineTests testColorControls]' passed (12.212 seconds).
+Test Case '-[KadrTests.EngineTests testColorControls]' started.
+Test Case '-[KadrTests.EngineTests testEffectsRender]' passed (8.847 seconds).
+Test Case '-[KadrTests.EngineTests testEffectsRender]' started.
+Test Case '-[KadrTests.EngineTests testExportMixedClips]' passed (210.817 seconds).
+Test Case '-[KadrTests.EngineTests testExportMixedClips]' started.
+Test Case '-[KadrTests.EngineTests testExportSpeedMusicAndFades]' passed (168.182 seconds).
+Test Case '-[KadrTests.EngineTests testExportSpeedMusicAndFades]' started.
+Test Case '-[KadrTests.EngineTests testFitAndFill]' passed (6.597 seconds).
+Test Case '-[KadrTests.EngineTests testFitAndFill]' started.
+Test Case '-[KadrTests.EngineTests testFootageReading]' passed (6.443 seconds).
+Test Case '-[KadrTests.EngineTests testFootageReading]' started.
+Test Case '-[KadrTests.EngineTests testGeminiLoop]' passed (4.409 seconds).
+Test Case '-[KadrTests.EngineTests testGeminiLoop]' started.
+Test Case '-[KadrTests.EngineTests testHDRSource]' passed (4.657 seconds).
+Test Case '-[KadrTests.EngineTests testHDRSource]' started.
+Test Case '-[KadrTests.EngineTests testHLGExport]' passed (9.078 seconds).
+Test Case '-[KadrTests.EngineTests testHLGExport]' started.
+Test Case '-[KadrTests.EngineTests testKeyframesMoveClip]' passed (4.627 seconds).
+Test Case '-[KadrTests.EngineTests testKeyframesMoveClip]' started.
+Test Case '-[KadrTests.EngineTests testLegacyProjectIsAdopted]' passed (1.232 seconds).
+Test Case '-[KadrTests.EngineTests testLegacyProjectIsAdopted]' started.
+Test Case '-[KadrTests.EngineTests testOldProjectOpens]' passed (0.010 seconds).
+Test Case '-[KadrTests.EngineTests testOldProjectOpens]' started.
+Test Case '-[KadrTests.EngineTests testOrientationAndNeutralColorMatchSystem]' passed (10.841 seconds).
+Test Case '-[KadrTests.EngineTests testOrientationAndNeutralColorMatchSystem]' started.
+Test Case '-[KadrTests.EngineTests testOverlayDrawsOverMainVideo]' passed (8.815 seconds).
+Test Case '-[KadrTests.EngineTests testOverlayDrawsOverMainVideo]' started.
+Test Case '-[KadrTests.EngineTests testOverlayDuringTransitionAndCrop]' passed (9.099 seconds).
+Test Case '-[KadrTests.EngineTests testOverlayDuringTransitionAndCrop]' started.
+Test Case '-[KadrTests.EngineTests testOverlaySoundIsExported]' passed (41.854 seconds).
+Test Case '-[KadrTests.EngineTests testOverlaySoundIsExported]' started.
+Test Case '-[KadrTests.EngineTests testOverlayTimeline]' passed (1.091 seconds).
+Test Case '-[KadrTests.EngineTests testOverlayTimeline]' started.
+Test Case '-[KadrTests.EngineTests testPlayAndPause]' passed (1.726 seconds).
+Test Case '-[KadrTests.EngineTests testPlayAndPause]' started.
+Test Case '-[KadrTests.EngineTests testPluginsRender]' passed (12.414 seconds).
+Test Case '-[KadrTests.EngineTests testPluginsRender]' started.
+Test Case '-[KadrTests.EngineTests testPreviewFollowsGesture]' passed (0.657 seconds).
+Test Case '-[KadrTests.EngineTests testPreviewFollowsGesture]' started.
+Test Case '-[KadrTests.EngineTests testSeveralProjects]' passed (1.835 seconds).
+Test Case '-[KadrTests.EngineTests testSeveralProjects]' started.
+Test Case '-[KadrTests.EngineTests testShaderParsing]' passed (0.009 seconds).
+Test Case '-[KadrTests.EngineTests testShaderParsing]' started.
+Test Case '-[KadrTests.EngineTests testSpeedCurveMath]' passed (0.192 seconds).
+Test Case '-[KadrTests.EngineTests testSpeedCurveMath]' started.
+Test Case '-[KadrTests.EngineTests testSpeedCurveRendersAndSounds]' passed (99.763 seconds).
+Test Case '-[KadrTests.EngineTests testSpeedCurveRendersAndSounds]' started.
+Test Case '-[KadrTests.EngineTests testSpeedKeepsSound]' passed (6.619 seconds).
+Test Case '-[KadrTests.EngineTests testSpeedKeepsSound]' started.
+Test Case '-[KadrTests.EngineTests testStoreEditing]' passed (0.596 seconds).
+Test Case '-[KadrTests.EngineTests testStoreEditing]' started.
+Test Case '-[KadrTests.EngineTests testStoreOverlays]' passed (1.210 seconds).
+Test Case '-[KadrTests.EngineTests testStoreOverlays]' started.
+Test Case '-[KadrTests.EngineTests testTextAppearsOnlyInItsRange]' passed (4.001 seconds).
+Test Case '-[KadrTests.EngineTests testTextAppearsOnlyInItsRange]' started.
+Test Case '-[KadrTests.EngineTests testTimeMathWithSpeedAndTransitions]' passed (0.003 seconds).
+Test Case '-[KadrTests.EngineTests testTimeMathWithSpeedAndTransitions]' started.
+Test Case '-[KadrTests.EngineTests testTimeStretch]' passed (0.571 seconds).
+Test Case '-[KadrTests.EngineTests testTimeStretch]' started.
+Test Case '-[KadrTests.EngineTests testTracker]' passed (3.780 seconds).
+Test Case '-[KadrTests.EngineTests testTracker]' started.
+Test Case '-[KadrTests.EngineTests testTransitionsRender]' passed (22.456 seconds).
+Test Case '-[KadrTests.EngineTests testTransitionsRender]' started.
+Test Case '-[KadrTests.EngineTests testZPrepareDemoProject]' passed (1.684 seconds).
+Test Case '-[KadrTests.EngineTests testZPrepareDemoProject]' started.
+Test Case '-[KadrTests.MontageTests testBeats]' passed (2.167 seconds).
+Test Case '-[KadrTests.MontageTests testBeats]' started.
+Test Case '-[KadrTests.MontageTests testCaptionsNeedKnownSpeech]' passed (0.008 seconds).
+Test Case '-[KadrTests.MontageTests testCaptionsNeedKnownSpeech]' started.
+Test Case '-[KadrTests.MontageTests testCoverAndCoverage]' passed (0.046 seconds).
+Test Case '-[KadrTests.MontageTests testCoverAndCoverage]' started.
+Test Case '-[KadrTests.MontageTests testKeptPartsAndShortWords]' passed (0.006 seconds).
+Test Case '-[KadrTests.MontageTests testKeptPartsAndShortWords]' started.
+Test Case '-[KadrTests.MontageTests testLooks]' passed (8.558 seconds).
+Test Case '-[KadrTests.MontageTests testLooks]' started.
+Test Case '-[KadrTests.MontageTests testLoudnessAndSpeechParts]' passed (0.715 seconds).
+Test Case '-[KadrTests.MontageTests testLoudnessAndSpeechParts]' started.
+Test Case '-[KadrTests.MontageTests testMontageCommand]' passed (0.016 seconds).
+Test Case '-[KadrTests.MontageTests testMontageCommand]' started.
+Test Case '-[KadrTests.MontageTests testMusicMontage]' passed (0.025 seconds).
+Test Case '-[KadrTests.MontageTests testMusicMontage]' started.
+Test Case '-[KadrTests.MontageTests testMusicPlace]' passed (0.008 seconds).
+Test Case '-[KadrTests.MontageTests testMusicPlace]' started.
+Test Case '-[KadrTests.MontageTests testSourcesSurviveLaunch]' passed (0.040 seconds).
+Test Case '-[KadrTests.MontageTests testSourcesSurviveLaunch]' started.
+Test Case '-[KadrTests.MontageTests testTalkingHead]' passed (0.004 seconds).
+Test Case '-[KadrTests.MontageTests testTalkingHead]' started.
+Test Case '-[KadrTests.MontageTests testWantsMontage]' passed (0.003 seconds).
+Test Case '-[KadrTests.MontageTests testWantsMontage]' started.
+Test Case '-[KadrTests.MotionTests testAlignment]' passed (2.869 seconds).
+Test Case '-[KadrTests.MotionTests testAlignment]' started.
+Test Case '-[KadrTests.MotionTests testBeatsStayInside]' passed (0.003 seconds).
+Test Case '-[KadrTests.MotionTests testBeatsStayInside]' started.
+Test Case '-[KadrTests.MotionTests testDescription]' passed (0.133 seconds).
+Test Case '-[KadrTests.MotionTests testDescription]' started.
+Test Case '-[KadrTests.MotionTests testFaceModel]' passed (0.154 seconds).
+Test Case '-[KadrTests.MotionTests testFaceModel]' started.
+Test Case '-[KadrTests.MotionTests testFeelings]' passed (0.003 seconds).
+Test Case '-[KadrTests.MotionTests testFeelings]' started.
+Test Case '-[KadrTests.MotionTests testHandheld]' passed (0.046 seconds).
+Test Case '-[KadrTests.MotionTests testHandheld]' started.
+Test Case '-[KadrTests.MotionTests testLaughterStaysAudible]' passed (0.003 seconds).
+Test Case '-[KadrTests.MotionTests testLaughterStaysAudible]' started.
+Test Case '-[KadrTests.MotionTests testNoRepeats]' passed (0.004 seconds).
+Test Case '-[KadrTests.MotionTests testNoRepeats]' started.
+Test Case '-[KadrTests.MotionTests testOldAnalysis]' passed (0.007 seconds).
+Test Case '-[KadrTests.MotionTests testOldAnalysis]' started.
+Test Case '-[KadrTests.MotionTests testOrientation]' passed (0.002 seconds).
+Test Case '-[KadrTests.MotionTests testOrientation]' started.
+Test Case '-[KadrTests.MotionTests testPhases]' passed (0.114 seconds).
+Test Case '-[KadrTests.MotionTests testPhases]' started.
+Test Case '-[KadrTests.MotionTests testPiecesMoveToWorkingPart]' passed (0.011 seconds).
+Test Case '-[KadrTests.MotionTests testPiecesMoveToWorkingPart]' started.
+Test Case '-[KadrTests.MotionTests testQuickRaise]' passed (0.020 seconds).
+Test Case '-[KadrTests.MotionTests testQuickRaise]' started.
+Test Case '-[KadrTests.MotionTests testWatch]' passed (98.954 seconds).
+Test Case '-[KadrTests.MotionTests testWatch]' started.
+Test Case '-[KadrUITests.CutUITests testCutPage]' passed (224.807 seconds).
+Test Case '-[KadrUITests.CutUITests testCutPage]' started.
+Test Case '-[KadrUITests.EditUITests testEditPage]' passed (131.479 seconds).
+Test Case '-[KadrUITests.EditUITests testEditPage]' started.
+Test Case '-[KadrUITests.GradeUITests testColorPage]' passed (141.916 seconds).
+Test Case '-[KadrUITests.GradeUITests testColorPage]' started.
+Test Case '-[KadrUITests.TalkUITests testChat]' passed (219.919 seconds).
+Test Case '-[KadrUITests.TalkUITests testChat]' started.

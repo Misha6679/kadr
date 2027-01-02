@@ -1,0 +1,300 @@
+    t =   101.06s         Checking existence of `"deliver" Button`
+    t =   101.22s         Capturing element debug description
+    t =   102.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   102.06s         Checking existence of `"deliver" Button`
+    t =   102.25s         Capturing element debug description
+    t =   103.07s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   103.07s         Checking existence of `"deliver" Button`
+    t =   103.21s         Capturing element debug description
+    t =   104.04s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   104.04s         Checking existence of `"deliver" Button`
+    t =   104.17s         Capturing element debug description
+    t =   105.11s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   105.11s         Checking existence of `"deliver" Button`
+    t =   105.29s         Capturing element debug description
+    t =   106.11s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   106.11s         Checking existence of `"deliver" Button`
+    t =   106.25s         Capturing element debug description
+    t =   107.07s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   107.07s         Checking existence of `"deliver" Button`
+    t =   107.23s         Capturing element debug description
+    t =   108.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   108.06s         Checking existence of `"deliver" Button`
+    t =   108.16s         Capturing element debug description
+    t =   109.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   109.07s         Checking existence of `"deliver" Button`
+    t =   109.19s         Capturing element debug description
+    t =   110.11s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   110.11s         Checking existence of `"deliver" Button`
+    t =   110.25s         Capturing element debug description
+    t =   111.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   111.06s         Checking existence of `"deliver" Button`
+    t =   111.22s         Capturing element debug description
+    t =   112.04s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   112.04s         Checking existence of `"deliver" Button`
+    t =   112.17s         Capturing element debug description
+    t =   113.07s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   113.07s         Checking existence of `"deliver" Button`
+    t =   113.22s         Capturing element debug description
+    t =   114.03s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   114.03s         Checking existence of `"deliver" Button`
+    t =   114.15s         Capturing element debug description
+    t =   115.07s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   115.07s         Checking existence of `"deliver" Button`
+    t =   115.22s         Capturing element debug description
+    t =   116.04s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   116.04s         Checking existence of `"deliver" Button`
+    t =   116.15s         Capturing element debug description
+    t =   117.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   117.07s         Checking existence of `"deliver" Button`
+    t =   117.19s         Capturing element debug description
+    t =   118.03s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   118.03s         Checking existence of `"deliver" Button`
+    t =   118.13s         Capturing element debug description
+    t =   119.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   119.06s         Checking existence of `"deliver" Button`
+    t =   119.18s         Capturing element debug description
+    t =   120.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   120.06s         Checking existence of `"deliver" Button`
+    t =   120.16s         Capturing element debug description
+    t =   121.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   121.06s         Checking existence of `"deliver" Button`
+    t =   121.33s         Capturing element debug description
+    t =   122.05s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   122.05s         Checking existence of `"deliver" Button`
+    t =   122.20s         Capturing element debug description
+    t =   123.03s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   123.04s         Checking existence of `"deliver" Button`
+    t =   123.23s         Capturing element debug description
+    t =   124.07s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   124.07s         Checking existence of `"deliver" Button`
+    t =   124.23s         Capturing element debug description
+    t =   125.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   125.06s         Checking existence of `"deliver" Button`
+    t =   125.18s         Capturing element debug description
+    t =   126.11s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   126.11s         Checking existence of `"deliver" Button`
+    t =   126.24s         Capturing element debug description
+    t =   127.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   127.06s         Checking existence of `"deliver" Button`
+    t =   127.17s         Capturing element debug description
+    t =   128.11s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   128.11s         Checking existence of `"deliver" Button`
+    t =   128.27s         Capturing element debug description
+    t =   129.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   129.06s         Checking existence of `"deliver" Button`
+    t =   129.26s         Capturing element debug description
+    t =   130.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   130.06s         Checking existence of `"deliver" Button`
+    t =   130.20s         Capturing element debug description
+    t =   131.03s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   131.03s         Checking existence of `"deliver" Button`
+    t =   131.16s         Capturing element debug description
+    t =   132.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   132.06s         Checking existence of `"deliver" Button`
+    t =   132.20s         Capturing element debug description
+    t =   133.03s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   133.03s         Checking existence of `"deliver" Button`
+    t =   133.14s         Capturing element debug description
+    t =   134.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   134.06s         Checking existence of `"deliver" Button`
+    t =   134.18s         Capturing element debug description
+    t =   135.11s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   135.11s         Checking existence of `"deliver" Button`
+    t =   135.23s         Capturing element debug description
+    t =   136.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   136.06s         Checking existence of `"deliver" Button`
+    t =   136.21s         Capturing element debug description
+    t =   137.03s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   137.03s         Checking existence of `"deliver" Button`
+    t =   137.13s         Capturing element debug description
+    t =   138.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   138.06s         Checking existence of `"deliver" Button`
+    t =   138.20s         Capturing element debug description
+    t =   139.04s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   139.04s         Checking existence of `"deliver" Button`
+    t =   139.16s         Capturing element debug description
+    t =   140.08s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   140.08s         Checking existence of `"deliver" Button`
+    t =   140.22s         Capturing element debug description
+    t =   141.04s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   141.04s         Checking existence of `"deliver" Button`
+    t =   141.17s         Capturing element debug description
+    t =   142.08s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   142.08s         Checking existence of `"deliver" Button`
+    t =   142.22s         Capturing element debug description
+    t =   143.04s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   143.04s         Checking existence of `"deliver" Button`
+    t =   143.16s         Capturing element debug description
+    t =   144.11s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   144.11s         Checking existence of `"deliver" Button`
+    t =   144.27s         Capturing element debug description
+    t =   145.07s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   145.07s         Checking existence of `"deliver" Button`
+    t =   145.20s         Capturing element debug description
+    t =   146.04s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   146.04s         Checking existence of `"deliver" Button`
+    t =   146.16s         Capturing element debug description
+    t =   147.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   147.06s         Checking existence of `"deliver" Button`
+    t =   147.16s         Capturing element debug description
+    t =   148.06s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   148.06s         Checking existence of `"deliver" Button`
+    t =   148.41s         Capturing element debug description
+    t =   149.03s     Checking `Expect predicate `existsNoRetry == 1` for object "deliver" Button`
+    t =   149.03s         Checking existence of `"deliver" Button`
+    t =   149.94s Added attachment named '28d-montage-ready'
+    t =   149.94s Tap "deliver" Button
+    t =   149.95s     Wait for com.mk.kadr to idle
+    t =   149.96s     Find the "deliver" Button
+    t =   150.12s     Check for interrupting elements affecting "deliver" Button
+    t =   150.26s     Synthesize event
+    t =   150.87s     Wait for com.mk.kadr to idle
+    t =   151.08s Get number of matches for: Elements matching predicate '"action" IN identifiers'
+    t =   152.89s Added attachment named '28e-montage-sent'
+    t =   152.89s Tap "Настройки чата" Button
+    t =   152.89s     Wait for com.mk.kadr to idle
+    t =   152.91s     Find the "Настройки чата" Button
+    t =   153.19s     Check for interrupting elements affecting "gearshape" Button
+    t =   153.52s     Synthesize event
+    t =   153.94s     Wait for com.mk.kadr to idle
+    t =   155.91s Waiting 10.0s for "Приложение Claude" Button to exist
+    t =   156.98s     Checking `Expect predicate `existsNoRetry == 1` for object "Приложение Claude" Button`
+    t =   156.98s         Checking existence of `"Приложение Claude" Button`
+    t =   158.66s Added attachment named '28b-settings-app'
+    t =   158.66s Tap "Opus 5.6, самая сильная" Button
+    t =   158.67s     Wait for com.mk.kadr to idle
+    t =   158.68s     Find the "Opus 5.6, самая сильная" Button
+    t =   159.10s     Check for interrupting elements affecting "Opus 5.6, самая сильная" Button
+    t =   159.62s     Synthesize event
+    t =   160.01s     Wait for com.mk.kadr to idle
+    t =   160.66s Checking existence of `"Начать новый чат" Button`
+    t =   161.61s Swipe up Target Application 'com.mk.kadr'
+    t =   161.61s     Wait for com.mk.kadr to idle
+    t =   161.63s     Find the Target Application 'com.mk.kadr'
+    t =   162.07s     Check for interrupting elements affecting "Kadr" Application
+    t =   163.06s     Synthesize event
+    t =   163.61s     Wait for com.mk.kadr to idle
+    t =   164.58s Tap "Начать новый чат" Button
+    t =   164.59s     Wait for com.mk.kadr to idle
+    t =   164.89s     Find the "Начать новый чат" Button
+    t =   165.51s     Check for interrupting elements affecting "Начать новый чат" Button
+    t =   166.07s     Synthesize event
+    t =   166.45s     Wait for com.mk.kadr to idle
+    t =   168.31s Waiting 20.0s for "key" SecureTextField to exist
+    t =   169.33s     Checking `Expect predicate `existsNoRetry == 1` for object "key" SecureTextField`
+    t =   169.33s         Checking existence of `"key" SecureTextField`
+    t =   169.46s Tap "Gemini" Button
+    t =   169.46s     Wait for com.mk.kadr to idle
+    t =   169.47s     Find the "Gemini" Button
+    t =   169.86s     Check for interrupting elements affecting "Gemini" Button
+    t =   170.12s     Synthesize event
+    t =   170.49s     Wait for com.mk.kadr to idle
+    t =   170.96s Waiting 10.0s for "Ключ хранится в Keychain этого iPhone и отправляется только в Google." StaticText to exist
+    t =   172.00s     Checking `Expect predicate `existsNoRetry == 1` for object "Ключ хранится в Keychain этого iPhone и отправляется только в Google." StaticText`
+    t =   172.00s         Checking existence of `"Ключ хранится в Keychain этого iPhone и отправляется только в Google." StaticText`
+    t =   172.87s Added attachment named '29-key-gemini'
+    t =   172.88s Tap "Claude" Button
+    t =   172.88s     Wait for com.mk.kadr to idle
+    t =   172.89s     Find the "Claude" Button
+    t =   173.23s     Check for interrupting elements affecting "Claude" Button
+    t =   173.34s     Synthesize event
+    t =   173.75s     Wait for com.mk.kadr to idle
+    t =   174.10s Waiting 10.0s for "Ключ хранится в Keychain этого iPhone и отправляется только в Anthropic." StaticText to exist
+    t =   175.14s     Checking `Expect predicate `existsNoRetry == 1` for object "Ключ хранится в Keychain этого iPhone и отправляется только в Anthropic." StaticText`
+    t =   175.15s         Checking existence of `"Ключ хранится в Keychain этого iPhone и отправляется только в Anthropic." StaticText`
+    t =   175.81s Added attachment named '30-key'
+    t =   175.82s Tap "key" SecureTextField
+    t =   175.82s     Wait for com.mk.kadr to idle
+    t =   175.84s     Find the "key" SecureTextField
+    t =   176.06s     Check for interrupting elements affecting "key" SecureTextField
+    t =   176.30s     Synthesize event
+    t =   176.85s     Wait for com.mk.kadr to idle
+    t =   178.59s Type '<redacted>' into "key" SecureTextField
+    t =   178.59s     Wait for com.mk.kadr to idle
+    t =   178.86s     Find the "key" SecureTextField
+    t =   179.70s     Check for interrupting elements affecting "key" SecureTextField
+    t =   180.30s     Synthesize event
+    t =   181.04s     Wait for com.mk.kadr to idle
+    t =   182.21s Tap "Сохранить ключ" Button
+    t =   182.21s     Wait for com.mk.kadr to idle
+    t =   182.33s     Find the "Сохранить ключ" Button
+    t =   182.75s     Check for interrupting elements affecting "Сохранить ключ" Button
+    t =   183.35s     Synthesize event
+    t =   183.43s         Scroll element to visible
+    t =   183.44s         Find the "Сохранить ключ" Button
+    t =   184.00s         Computed hit point {75.5, 434.16666666666669} after scrolling to visible
+    t =   184.35s     Wait for com.mk.kadr to idle
+    t =   185.97s Waiting 10.0s for "message" TextField to exist
+    t =   186.97s     Checking `Expect predicate `existsNoRetry == 1` for object "message" TextField`
+    t =   186.97s         Checking existence of `"message" TextField`
+    t =   189.15s Added attachment named '31-empty'
+    t =   189.15s Tap "message" TextField
+    t =   189.15s     Wait for com.mk.kadr to idle
+    t =   189.18s     Find the "message" TextField
+    t =   189.60s     Check for interrupting elements affecting "message" TextField
+    t =   189.83s     Synthesize event
+    t =   190.25s     Wait for com.mk.kadr to idle
+    t =   191.89s Type 'Make it warmer and...' into "message" TextField
+    t =   191.89s     Wait for com.mk.kadr to idle
+    t =   192.20s     Find the "message" TextField
+    t =   195.18s     Check for interrupting elements affecting "message" TextField
+    t =   195.72s     Synthesize event
+    t =   196.46s     Wait for com.mk.kadr to idle
+    t =   197.40s Tap "Отправить" Button
+    t =   197.40s     Wait for com.mk.kadr to idle
+    t =   197.43s     Find the "Отправить" Button
+    t =   198.77s     Check for interrupting elements affecting "arrow.up.circle.fill" Button
+    t =   199.19s     Synthesize event
+    t =   199.58s     Wait for com.mk.kadr to idle
+    t =   200.79s Get number of matches for: Elements matching predicate '"answer" IN identifiers'
+    t =   202.67s Get number of matches for: Elements matching predicate '"answer" IN identifiers'
+    t =   203.13s Get number of matches for: Elements matching predicate '"action" IN identifiers'
+    t =   206.67s Added attachment named '32-chat'
+    t =   206.67s Tap "Настройки чата" Button
+    t =   206.67s     Wait for com.mk.kadr to idle
+    t =   206.68s     Find the "Настройки чата" Button
+    t =   206.81s     Check for interrupting elements affecting "gearshape" Button
+    t =   206.92s     Synthesize event
+    t =   207.28s     Wait for com.mk.kadr to idle
+    t =   208.39s Waiting 10.0s for "Gemini Helium" Button to exist
+    t =   209.44s     Checking `Expect predicate `existsNoRetry == 1` for object "Gemini Helium" Button`
+    t =   209.44s         Checking existence of `"Gemini Helium" Button`
+    t =   210.83s Added attachment named '33-settings'
+    t =   210.83s Checking existence of `"delete-key" Button`
+    t =   211.20s Swipe up Target Application 'com.mk.kadr'
+    t =   211.20s     Wait for com.mk.kadr to idle
+    t =   211.22s     Find the Target Application 'com.mk.kadr'
+    t =   211.66s     Check for interrupting elements affecting "Kadr" Application
+    t =   212.19s     Synthesize event
+    t =   212.69s     Wait for com.mk.kadr to idle
+    t =   213.59s Waiting 10.0s for "delete-key" Button to exist
+    t =   214.59s     Checking `Expect predicate `existsNoRetry == 1` for object "delete-key" Button`
+    t =   214.59s         Checking existence of `"delete-key" Button`
+    t =   215.11s Tap "delete-key" Button
+    t =   215.11s     Wait for com.mk.kadr to idle
+    t =   215.13s     Find the "delete-key" Button
+    t =   215.85s     Check for interrupting elements affecting "delete-key" Button
+    t =   216.25s     Synthesize event
+    t =   216.66s     Wait for com.mk.kadr to idle
+    t =   217.81s Waiting 10.0s for "key" SecureTextField to exist
+    t =   218.86s     Checking `Expect predicate `existsNoRetry == 1` for object "key" SecureTextField`
+    t =   218.87s         Checking existence of `"key" SecureTextField`
+    t =   218.96s Tear Down
+Test Case '-[KadrUITests.TalkUITests testChat]' passed (219.919 seconds).
+Test Suite 'TalkUITests' passed at 2027-01-02 01:23:57.861.
+	 Executed 1 test, with 0 failures (0 unexpected) in 219.919 (219.922) seconds
+Test Suite 'KadrUITests.xctest' passed at 2027-01-02 01:23:57.863.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 718.121 (718.141) seconds
+Test Suite 'All tests' passed at 2027-01-02 01:23:57.865.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 718.121 (718.147) seconds
+2027-01-02 01:25:21.074 xcodebuild[60012:160323] [MT] IDETestOperationsObserverDebug: 822.368 elapsed -- Testing started completed.
+2027-01-02 01:25:21.074 xcodebuild[60012:160323] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2027-01-02 01:25:21.074 xcodebuild[60012:160323] [MT] IDETestOperationsObserverDebug: 822.368 sec, +822.368 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/kadr/kadr/ui.xcresult
+
+** TEST SUCCEEDED **
+
+Testing started
