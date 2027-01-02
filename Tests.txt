@@ -1,0 +1,7 @@
+Tests/MotionTests.swift:367:9: warning: expression took 1549ms to type-check (limit: 1500ms)
+365 | 
+366 |         // Смех на дрожащем кадре не теряется среди картинок ровнее.
+367 |         library.footage["talk"]?.pieces = (0..<10).map { Piece(from: Double($0), to: Double($0) + 1, shot: 0, blurred: $0 == 7, light: 0.5, pan: 0, shake: 0, camera: "камера стоит") }
+    |         `- warning: expression took 1549ms to type-check (limit: 1500ms)
+368 |         XCTAssertTrue(try XCTUnwrap(library.describe(project)).contains("7.00-8.00: место 1, камера стоит, смех"))
+369 |         // Оставленный автором кусок вне рабочей части всё равно виден.

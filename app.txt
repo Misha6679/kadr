@@ -1,0 +1,39 @@
+Sources/Compositor.swift:38:9: warning: stored property 'requiredSourceTrackIDs' of 'Sendable'-conforming class 'RenderInstruction' has non-Sendable type '[NSValue]?'
+ 36 |     let enablePostProcessing = false
+ 37 |     let containsTweening = true
+ 38 |     let requiredSourceTrackIDs: [NSValue]?
+    |         `- warning: stored property 'requiredSourceTrackIDs' of 'Sendable'-conforming class 'RenderInstruction' has non-Sendable type '[NSValue]?'
+ 39 |     let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
+ 40 | 
+
+Swift.Optional:1:21: note: generic enum 'Optional' does not conform to the 'Sendable' protocol
+1 | @frozen public enum Optional<Wrapped> : ~Copyable, ~Escapable where Wrapped : ~Copyable, Wrapped : ~Escapable {
+  |                     `- note: generic enum 'Optional' does not conform to the 'Sendable' protocol
+2 |     case none
+3 |     case some(Wrapped)
+Sources/Compositor.swift:38:9: warning: stored property 'requiredSourceTrackIDs' of 'Sendable'-conforming class 'RenderInstruction' has non-Sendable type '[NSValue]?'
+ 36 |     let enablePostProcessing = false
+ 37 |     let containsTweening = true
+ 38 |     let requiredSourceTrackIDs: [NSValue]?
+    |         `- warning: stored property 'requiredSourceTrackIDs' of 'Sendable'-conforming class 'RenderInstruction' has non-Sendable type '[NSValue]?'
+ 39 |     let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
+ 40 | 
+
+Swift.Optional:1:21: note: generic enum 'Optional' does not conform to the 'Sendable' protocol
+1 | @frozen public enum Optional<Wrapped> : ~Copyable, ~Escapable where Wrapped : ~Copyable, Wrapped : ~Escapable {
+  |                     `- note: generic enum 'Optional' does not conform to the 'Sendable' protocol
+2 |     case none
+3 |     case some(Wrapped)
+Sources/Compositor.swift:38:9: warning: stored property 'requiredSourceTrackIDs' of 'Sendable'-conforming class 'RenderInstruction' has non-Sendable type '[NSValue]?'
+ 36 |     let enablePostProcessing = false
+ 37 |     let containsTweening = true
+ 38 |     let requiredSourceTrackIDs: [NSValue]?
+    |         `- warning: stored property 'requiredSourceTrackIDs' of 'Sendable'-conforming class 'RenderInstruction' has non-Sendable type '[NSValue]?'
+ 39 |     let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
+ 40 | 
+
+Swift.Optional:1:21: note: generic enum 'Optional' does not conform to the 'Sendable' protocol
+1 | @frozen public enum Optional<Wrapped> : ~Copyable, ~Escapable where Wrapped : ~Copyable, Wrapped : ~Escapable {
+  |                     `- note: generic enum 'Optional' does not conform to the 'Sendable' protocol
+2 |     case none
+3 |     case some(Wrapped)
